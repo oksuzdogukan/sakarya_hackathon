@@ -106,15 +106,22 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
         if v.lmk is None and not v.name.endswith("90"):
             warnings.append(f"'{v.name}' fotoğrafında yüz bulunamadı; bu fotoğraf kullanılmadı.")
 
+    from .silhouette import PROFILE_MIN_YAW, silhouette_debug
+    # siluet görünümleri: çok dönük (ör. ±60–90°) ya da yüzü bulunamayan profil fotoğrafları
+    sil_views = [v for v in views if v.seg is not None and (
+        (v.lmk is not None and v.yaw_deg is not None and abs(v.yaw_deg) >= PROFILE_MIN_YAW)
+        or (v.lmk is None and v.name.endswith("90")))]
     with T("fit"):
-        r = fit(used)
+        r = fit(used, sil_views=sil_views)
     with T("scale"):
         s, w = metric_scale(used, r.verts)
         if w:
             warnings.append(w)
+    tex_views = used + [e[0] for e in r.extra_views]
     with T("texture"):
-        tex = build_texture([v.image for v in used], r.R, r.t, r.K, r.verts,
-                            segs=[v.seg for v in used], debug_prefix=str(dbg / "tex") if config.DEBUG else None)
+        tex = build_texture([v.image for v in tex_views], r.R + [e[1] for e in r.extra_views],
+                            r.t + [e[2] for e in r.extra_views], r.K + [e[3] for e in r.extra_views], r.verts,
+                            segs=[v.seg for v in tex_views], debug_prefix=str(dbg / "tex") if config.DEBUG else None)
         cv2.imwrite(str(out_dir / "texture.png"), cv2.cvtColor(tex, cv2.COLOR_RGB2BGR))
     with T("export"):
         verts_m = r.verts * s
@@ -123,6 +130,9 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
     if config.DEBUG:
         with T("debug"):
             _debug_views(dbg, used, r.verts, r.R, r.t, r.K)
+            for tg, R, t, K, vb, (Rb, tb) in r.sil_targets:
+                silhouette_debug(dbg / f"{tg.view.name}_silhouette_before.jpg", tg, vb, Rb, tb, K)
+                silhouette_debug(dbg / f"{tg.view.name}_silhouette_after.jpg", tg, r.verts, R, t, K)
             cv2.imwrite(str(dbg / "texture.jpg"), cv2.cvtColor(tex, cv2.COLOR_RGB2BGR))
 
     topo = get_topology()
@@ -135,6 +145,7 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
         "seam_duplicates": seam_duplicates(),
         "scale_factor": round(s, 4),
         "fit_error_px": {v.name: round(e, 2) for v, e in zip(used, r.lmk_err_px)},
+        "silhouette_error_pct": {k: list(e) for k, e in r.sil_err.items()},
         "photo_warnings": {v.name: v.warnings for v in views if v.warnings},
         "warnings": warnings,
         "timings": T.total(),
