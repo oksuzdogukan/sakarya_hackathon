@@ -12,20 +12,37 @@ Burun araçlarıyla mm/derece cinsinden düzenleme ve öncesi/sonrası karşıla
 
 ## Kurulum (WSL2 Ubuntu 24.04)
 ```bash
-sudo apt install -y build-essential git ffmpeg libgl1 libglib2.0-0 libegl1 python3-dev
+sudo apt install -y build-essential git ffmpeg libgl1 libglib2.0-0 libegl1 libgles2 python3-dev
 curl -LsSf https://astral.sh/uv/install.sh | sh
 cd backend
 uv venv --python 3.11 .venv && source .venv/bin/activate
 uv pip install -r requirements.txt --index-strategy unsafe-best-match \
   --extra-index-url https://download.pytorch.org/whl/cu126
 python scripts/verify_env.py
+scripts/download_assets.sh      # MediaPipe modelleri (+ yalnız karşılaştırma için MICA eşlemesi)
 ```
 FLAME dosyaları repoda `assets/flame/` altında (repo private; bkz. `assets/flame/LICENSE_NOTE.md`).
 
 Çalıştırma: `uvicorn app.main:app --host 0.0.0.0 --port 8000`
 
+Sunucusuz deneme: `python scripts/run_local.py data/<klasör>` (klasörde `front.jpg`, `right45.jpg`, `left45.jpg`;
+opsiyonel `right90.jpg`, `left90.jpg`). Çıktı `backend/outputs/<klasör>/`, ara görseller `backend/debug/<klasör>/`.
+Fotoğrafsız test için `python scripts/synth_test.py` sentetik (yüzsüz, FLAME render) görüntüler üretir.
+
 ## Mimari
-_(2. Adımda doldurulacak)_
+`backend/app/`:
+
+| Modül | Görev |
+|---|---|
+| `landmarks.py` | EXIF yönü, odak uzaklığı tahmini, MediaPipe 478 nokta + yaw/pitch, segmentasyon, Türkçe kalite uyarıları |
+| `embedding.py`, `embedding_own.py` | MediaPipe→FLAME eşlemesi (457 nokta). **Varsayılan: kendi eşlememiz** — göz/dudak konturları, burun kanadı oluğu, burun ucu/kökü/subnasale/çene FLAME şablon geometrisinden çıkarılır, MediaPipe canonical mesh TPS ile oturtulur. MICA'ya bağımlı değil. `EMBEDDING=mica` yalnız karşılaştırma için |
+| `fit.py` | Çoklu görüntü fit: ortak shape β/ifade ψ/çene + görüntü başına kamera (PnP başlangıç), yanak/çene ovali landmark'ları yandan bakılan yerde mesh siluetine kayar (kayan kontur, `CONTOUR=0` ile kapanır), ardından burun maskesine sınırda sönen vertex offset'leri (Laplacian düzgünlük); iris tabanlı metrik ölçek |
+| `texture.py` | UV texel→3D (cache), Open3D derinlik haritasıyla görünürlük, cos³ ağırlık, Lab renk eşitleme, çok bantlı karışım, pull-push dolgu |
+| `export.py` | GLB: ilk 5023 vertex FLAME sırası, UV dikiş kopyaları sonda (`meta.seam_duplicates`) |
+| `topology.py` | Burun anchor'ları, ayna eşlemesi (şablondan bir kez hesaplanır) |
+| `pipeline.py`, `main.py` | Orkestrasyon, adım süreleri, ısınma, FastAPI |
+
+Poz kuralı: `right45` = kişinin **sağ yanağı** kameraya dönük (kişi başını kendi soluna çevirir), `yaw_deg > 0`.
 
 ## Kullanılan modeller, veriler ve lisanslar
 
@@ -40,7 +57,9 @@ _(2. Adımda doldurulacak)_
 | FLAME 2023 Open (`flame2023_Open.pkl`) | Kafa şablonu | CC-BY-4.0 | ✅ (atıf gerekli) |
 | FLAME Vertex Masks (`FLAME_masks.pkl`) | Burun bölgesi vertex'leri | FLAME lisansı | ? |
 | FLAME texture space UV (`flame_uv.npz`, `head_template_uv.obj`) | UV haritası (yalnız vt/ft; doku kişinin fotoğrafından) | CC BY-NC-SA | ⚠️ **NC — ticari değil** |
-| MICA `mediapipe_landmark_embedding` | MediaPipe→FLAME eşleme | _2. Adımda kontrol edilecek_ | ? |
+| MICA / metrical-tracker `mediapipe_landmark_embedding.npz` | Yalnız karşılaştırma (`EMBEDDING=mica`); **teslim sürümünde kullanılmıyor** | MPI non-commercial research | ⚠️ **NC — ticari değil** |
+| MediaPipe `canonical_face_model.obj` | Kendi MediaPipe→FLAME eşlememiz | Apache-2.0 | ✅ |
+| MediaPipe Selfie Multiclass Segmenter | Arka plan / saç / ten maskesi | Apache-2.0 | ✅ |
 | nvdiffrast (opsiyonel) | CUDA rasterizer | NVIDIA Source Code License | ⚠️ **NC — ticari değil** |
 
 ## Kişisel veri

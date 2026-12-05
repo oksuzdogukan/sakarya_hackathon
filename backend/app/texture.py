@@ -1,0 +1,195 @@
+"""Fotoğraflardan FLAME UV dokusu.
+
+- texel → (üçgen, barycentric) eşlemesi bir kez hesaplanıp cache'lenir (kişiden bağımsız).
+- Her görüntü için texel'ler projekte edilir; görünürlük Open3D raycast derinlik haritasıyla,
+  ağırlık cos(normal, bakış)^k ve görüntü kenarına yakınlıkla.
+- Görüntüler arası renk eşitleme (ön görüntüye göre, Lab ortalama/std), ağırlıklı karışım,
+  çok bantlı (Laplacian piramidi) birleştirme, görünmeyen yerler pull-push ile doldurulur.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+
+import cv2
+import numpy as np
+
+from . import config
+from .flame import get_flame, get_masks, get_uv
+from .render import raycast
+
+
+@lru_cache(maxsize=2)
+def uv_raster(size: int):
+    """Döner: tex_y, tex_x (N,) texel konumları, face (N,), bary (N,3)."""
+    path = config.CACHE_DIR / f"uv_raster_{size}_v1.npz"
+    if path.exists():
+        d = np.load(path)
+        return d["ty"], d["tx"], d["face"], d["bary"]
+    vt, ft = get_uv()
+    px = np.stack([vt[:, 0] * size - 0.5, (1 - vt[:, 1]) * size - 0.5], 1)   # görüntü satırı = 1-v
+    ids = np.zeros((size, size), np.int32)
+    for i, tri in enumerate(ft):
+        pts = np.round(px[tri] * 4).astype(np.int32)
+        cv2.fillConvexPoly(ids, pts, i + 1, lineType=cv2.LINE_8, shift=2)
+    ty, tx = np.nonzero(ids)
+    face = ids[ty, tx] - 1
+    a, b, c = px[ft[face, 0]], px[ft[face, 1]], px[ft[face, 2]]
+    p = np.stack([tx, ty], 1).astype(np.float64)
+    v0, v1, v2 = b - a, c - a, p - a
+    d00 = (v0 * v0).sum(1); d01 = (v0 * v1).sum(1); d11 = (v1 * v1).sum(1)
+    d20 = (v2 * v0).sum(1); d21 = (v2 * v1).sum(1)
+    den = d00 * d11 - d01 * d01
+    den[np.abs(den) < 1e-12] = 1e-12
+    w1 = (d11 * d20 - d01 * d21) / den
+    w2 = (d00 * d21 - d01 * d20) / den
+    bary = np.clip(np.stack([1 - w1 - w2, w1, w2], 1), 0, 1)
+    bary /= bary.sum(1, keepdims=True)
+    np.savez(path, ty=ty.astype(np.int32), tx=tx.astype(np.int32), face=face.astype(np.int32),
+             bary=bary.astype(np.float32))
+    return ty.astype(np.int32), tx.astype(np.int32), face.astype(np.int32), bary.astype(np.float32)
+
+
+def vertex_normals(v: np.ndarray, f: np.ndarray) -> np.ndarray:
+    fn = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+    vn = np.zeros_like(v)
+    for k in range(3):
+        np.add.at(vn, f[:, k], fn)
+    return vn / (np.linalg.norm(vn, axis=1, keepdims=True) + 1e-12)
+
+
+def _pull_push(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Boş texel'leri çevre renklerle yumuşakça doldur (mipmap pull-push)."""
+    levels = []
+    c, w = img.astype(np.float32) * mask[..., None], mask.astype(np.float32)
+    while min(c.shape[:2]) > 4:
+        levels.append((c, w))
+        c = cv2.resize(c, (c.shape[1] // 2, c.shape[0] // 2), interpolation=cv2.INTER_AREA)
+        w = cv2.resize(w, (w.shape[1] // 2, w.shape[0] // 2), interpolation=cv2.INTER_AREA)
+    cur = c / np.maximum(w, 1e-6)[..., None]
+    for c, w in reversed(levels):
+        up = cv2.resize(cur, (c.shape[1], c.shape[0]), interpolation=cv2.INTER_LINEAR)
+        ww = np.clip(w * 4, 0, 1)[..., None]   # kısmi kapsama → yumuşak geçiş
+        cur = (c / np.maximum(w, 1e-6)[..., None]) * ww + up * (1 - ww)
+    return cur
+
+
+def _multiband(colors: list[np.ndarray], weights: list[np.ndarray], levels: int = 5) -> np.ndarray:
+    """Laplacian piramidi ile karışım: düşük frekans geniş, yüksek frekans keskin ağırlıkla."""
+    def gp(x, n):
+        out = [x]
+        for _ in range(n):
+            x = cv2.pyrDown(x); out.append(x)
+        return out
+
+    acc, wacc = None, None
+    for col, w in zip(colors, weights):
+        g = gp(col, levels)
+        lp = [g[i] - cv2.pyrUp(g[i + 1], dstsize=(g[i].shape[1], g[i].shape[0])) for i in range(levels)] + [g[-1]]
+        wp = gp(w, levels)
+        if acc is None:
+            acc = [l * ww[..., None] for l, ww in zip(lp, wp)]
+            wacc = [ww.copy() for ww in wp]
+        else:
+            for i in range(levels + 1):
+                acc[i] += lp[i] * wp[i][..., None]; wacc[i] += wp[i]
+    bands = [a / np.maximum(w, 1e-6)[..., None] for a, w in zip(acc, wacc)]
+    out = bands[-1]
+    for i in range(levels - 1, -1, -1):
+        out = cv2.pyrUp(out, dstsize=(bands[i].shape[1], bands[i].shape[0])) + bands[i]
+    return out
+
+
+def _match_color(src: np.ndarray, ref: np.ndarray, overlap: np.ndarray) -> np.ndarray:
+    """src texel renklerini (N,3 float RGB 0-255) ortak bölgede ref'e Lab mean/std ile eşitle."""
+    if overlap.sum() < 200:
+        return src
+    s = cv2.cvtColor(src[None].astype(np.float32) / 255.0, cv2.COLOR_RGB2Lab)[0]
+    r = cv2.cvtColor(ref[None].astype(np.float32) / 255.0, cv2.COLOR_RGB2Lab)[0]
+    ms, ss = s[overlap].mean(0), s[overlap].std(0) + 1e-3
+    mr, sr = r[overlap].mean(0), r[overlap].std(0) + 1e-3
+    gain = np.clip(sr / ss, 0.7, 1.4)
+    out = (s - ms) * gain + mr
+    return cv2.cvtColor(out[None].astype(np.float32), cv2.COLOR_Lab2RGB)[0] * 255.0
+
+
+def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size: int | None = None,
+                  front_index: int = 0, debug_prefix=None, segs: list | None = None) -> np.ndarray:
+    """images: RGB uint8, kameralar FLAME→OpenCV (X_cam = R X + t). segs: ops. sınıf maskeleri
+    (arka plan / kıyafet piksellerinden renk alınmaz). Döner: (size,size,3) uint8."""
+    size = size or config.TEXTURE_SIZE
+    f = get_flame().faces
+    ty, tx, face, bary = uv_raster(size)
+    tri = f[face]
+    P = (verts[tri] * bary[:, :, None]).sum(1)
+    vn = vertex_normals(verts, f)
+    Nrm = (vn[tri] * bary[:, :, None]).sum(1)
+    Nrm /= np.linalg.norm(Nrm, axis=1, keepdims=True) + 1e-12
+
+    n_tex = len(ty)
+    cols, wts = [], []
+    segs = segs or [None] * len(images)
+    for img, R, t, K, seg in zip(images, Rs, ts, Ks, segs):
+        h, w = img.shape[:2]
+        Pc = P @ R.T + t
+        nc = Nrm @ R.T
+        z = Pc[:, 2]
+        u = K[0, 0] * Pc[:, 0] / z + K[0, 2]
+        v = K[1, 1] * Pc[:, 1] / z + K[1, 2]
+        dirn = Pc / np.linalg.norm(Pc, axis=1, keepdims=True)
+        cosv = -(nc * dirn).sum(1)
+        # görünürlük: düşük çözünürlüklü derinlik haritası
+        sc = min(1.0, 640 / max(h, w))
+        depth, _, _ = raycast(verts @ R.T + t, f, K, h, w, scale=sc)
+        dh, dw = depth.shape
+        ui = np.clip(((u + 0.5) * sc - 0.5).round().astype(int), 0, dw - 1)
+        vi = np.clip(((v + 0.5) * sc - 0.5).round().astype(int), 0, dh - 1)
+        dmin = depth[vi, ui]
+        # komşu piksellerin en küçüğü yerine tolerans: kenar texel'leri için 3 mm
+        visible = (z <= dmin + 0.003) & np.isfinite(dmin)
+        inside = (u >= 1) & (u < w - 2) & (v >= 1) & (v < h - 2)
+        edge = np.minimum.reduce([u, v, w - 1 - u, h - 1 - v]) / (0.03 * max(h, w))
+        wgt = np.clip(cosv, 0, 1) ** 3 * visible * inside * np.clip(edge, 0, 1)
+        if seg is not None:
+            # arka plan / kıyafet: maskeyi biraz büyütüp (kenar renk sızması) bu texel'leri at
+            bad = np.isin(seg, (0, 4)).astype(np.uint8)
+            bad = cv2.dilate(bad, np.ones((7, 7), np.uint8))
+            ui2 = np.clip(u.round().astype(int), 0, w - 1); vi2 = np.clip(v.round().astype(int), 0, h - 1)
+            wgt = wgt * (bad[vi2, ui2] == 0)
+        mapx = u.astype(np.float32).reshape(1, -1)
+        mapy = v.astype(np.float32).reshape(1, -1)
+        c = np.zeros((n_tex, 3), np.float32)
+        # cv2.remap en fazla 32767 genişlik kabul eder → parçalara böl
+        CH = 32000
+        for s in range(0, n_tex, CH):
+            c[s:s + CH] = cv2.remap(img, mapx[:, s:s + CH], mapy[:, s:s + CH], cv2.INTER_LINEAR,
+                                    borderMode=cv2.BORDER_REPLICATE)[0].astype(np.float32)
+        cols.append(c); wts.append(wgt.astype(np.float32))
+
+    # renk eşitleme: ön görüntüye göre
+    ref = cols[front_index]
+    for i in range(len(cols)):
+        if i == front_index:
+            continue
+        overlap = (wts[i] > 0.15) & (wts[front_index] > 0.15)
+        cols[i] = _match_color(cols[i], ref, overlap)
+
+    # her görüntü için tam boy doku katmanı + ağırlık; sonra çok bantlı karışım
+    layers, lw = [], []
+    for c, w in zip(cols, wts):
+        L = np.zeros((size, size, 3), np.float32); W = np.zeros((size, size), np.float32)
+        L[ty, tx] = c; W[ty, tx] = w
+        layers.append(_pull_push(L, W > 0)); lw.append(W)
+    # keskin ağırlıklar: her texel için en iyi görüntüye yakın
+    wstack = np.stack(lw)
+    wsharp = wstack ** 2
+    total = wstack.sum(0)
+    tex = _multiband(layers, [w for w in wsharp], levels=5)
+
+    covered = total > 1e-3
+    filled = _pull_push(tex, covered)
+    tex = np.where(covered[..., None], tex, filled)
+    # UV adaları arasında kenar taşması (bilinear örnekleme dikiş yapmasın)
+    tex = np.clip(tex, 0, 255).astype(np.uint8)
+    if debug_prefix is not None:
+        cv2.imwrite(f"{debug_prefix}_texture_coverage.png", (np.clip(total, 0, 1) * 255).astype(np.uint8))
+    return tex
