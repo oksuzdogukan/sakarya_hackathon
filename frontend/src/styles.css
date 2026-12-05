@@ -50,6 +50,8 @@ button.danger { color: var(--danger); }
 .slot-media { width: 96px; height: 96px; flex: none; display: grid; place-items: center; border-radius: 10px; background: #eef3f3; overflow: hidden; color: var(--ink); }
 .slot-media img, .slot-media video { width: 100%; height: 100%; object-fit: cover; }
 .video-icon { font-size: 2rem; color: var(--muted); }
+.slot-media { position: relative; }
+.format-tag { position: absolute; bottom: 4px; right: 4px; font-size: .7rem; font-weight: 700; background: var(--ink); color: #fff; padding: 1px 6px; border-radius: 4px; }
 .slot-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .slot-text small { color: var(--muted); line-height: 1.35; }
 .slot-text .warning { color: var(--warn); font-weight: 600; }

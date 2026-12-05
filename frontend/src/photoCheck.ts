@@ -6,17 +6,26 @@ export interface LocalCheck {
   warnings: string[]
   width: number
   height: number
+  /** false: tarayıcı bu dosyayı gösteremiyor (ör. Chrome'da HEIC); kontrol sunucuda yapılır. */
+  previewable: boolean
 }
 
+/** iPhone fotoğrafları (HEIC/HEIF). Chrome'da file.type boş gelebilir, uzantıya da bakılır. */
+export const isHeic = (file: File) =>
+  /image\/hei[cf]/i.test(file.type) || /\.(heic|heif)$/i.test(file.name)
+
 export async function localPhotoCheck(file: File): Promise<LocalCheck> {
-  if (!file.type.startsWith('image/')) {
-    return { warnings: ['Bu dosya bir fotoğraf değil. Lütfen JPG ya da PNG yükleyin.'], width: 0, height: 0 }
+  const heic = isHeic(file)
+  if (!heic && !file.type.startsWith('image/')) {
+    return { warnings: ['Bu dosya bir fotoğraf değil. Lütfen JPG, PNG ya da HEIC yükleyin.'], width: 0, height: 0, previewable: false }
   }
   let bmp: ImageBitmap
   try {
     bmp = await createImageBitmap(file)
   } catch {
-    return { warnings: ['Fotoğraf açılamadı. Farklı bir dosya deneyin (JPG/PNG).'], width: 0, height: 0 }
+    // Chrome HEIC açamaz (Safari açar). Dosya bozuk değil; kontrolü sunucu yapar.
+    if (heic) return { warnings: [], width: 0, height: 0, previewable: false }
+    return { warnings: ['Fotoğraf açılamadı. Farklı bir dosya deneyin (JPG/PNG/HEIC).'], width: 0, height: 0, previewable: false }
   }
   const warnings: string[] = []
   const { width, height } = bmp
@@ -52,5 +61,5 @@ export async function localPhotoCheck(file: File): Promise<LocalCheck> {
   const variance = ls2 / n - (ls / n) ** 2
   if (variance < 20) warnings.push('Fotoğraf bulanık görünüyor. Telefonu sabit tutup netleyerek tekrar çekin.')
 
-  return { warnings, width, height }
+  return { warnings, width, height, previewable: true }
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { API_URL, checkPhoto, health, reconstruct, type PoseId } from '../api'
 import { loadModel } from '../model/loadModel'
 import { useStore } from '../store'
-import { localPhotoCheck } from '../photoCheck'
+import { isHeic, localPhotoCheck } from '../photoCheck'
 import PoseIcon from './PoseIcon'
 import type { ViewId } from '../views'
 
@@ -30,6 +30,8 @@ interface SlotState {
   preview: string
   checking: boolean
   warnings: string[]
+  /** Tarayıcı gösterebiliyor mu (Chrome'da HEIC gösterilemez). */
+  previewable: boolean
 }
 
 export default function UploadScreen() {
@@ -60,11 +62,11 @@ export default function UploadScreen() {
     if (old) URL.revokeObjectURL(old.preview)
     const preview = URL.createObjectURL(file)
     if (slot.id === 'video') {
-      const ok = file.type.startsWith('video/')
-      setSlot(slot.id, { file, preview, checking: false, warnings: ok ? [] : ['Bu dosya bir video değil.'] })
+      const ok = file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm)$/i.test(file.name)
+      setSlot(slot.id, { file, preview, checking: false, warnings: ok ? [] : ['Bu dosya bir video değil.'], previewable: ok })
       return
     }
-    setSlot(slot.id, { file, preview, checking: true, warnings: [] })
+    setSlot(slot.id, { file, preview, checking: true, warnings: [], previewable: !isHeic(file) })
     const local = await localPhotoCheck(file)
     let warnings = local.warnings
     if (backendOk) {
@@ -73,7 +75,7 @@ export default function UploadScreen() {
         warnings = [...warnings, ...r.warnings]
       } catch { /* backend kontrolü opsiyonel */ }
     }
-    setSlot(slot.id, { file, preview, checking: false, warnings })
+    setSlot(slot.id, { file, preview, checking: false, warnings, previewable: local.previewable })
   }
 
   const missing = SLOTS.filter((s) => s.required && !slots[s.id])
@@ -132,14 +134,15 @@ export default function UploadScreen() {
             <label key={s.id} className={`slot ${s.required ? 'req' : 'opt'} ${st ? 'filled' : ''} ${st?.warnings.length ? 'warn' : ''}`}>
               <input
                 type="file"
-                accept={s.id === 'video' ? 'video/*' : 'image/*'}
+                accept={s.id === 'video' ? 'video/*,.mov,.mp4' : 'image/*,.heic,.heif'}
                 hidden
                 onChange={(e) => onFile(s, e.target.files?.[0])}
               />
               <div className="slot-media">
-                {st ? (
+                {st && st.previewable ? (
                   s.id === 'video' ? <video src={st.preview} muted /> : <img src={st.preview} alt={s.label} />
                 ) : s.icon ? <PoseIcon view={s.icon} size={72} /> : <span className="video-icon">▶</span>}
+                {st && !st.previewable && s.id !== 'video' && <span className="format-tag">HEIC</span>}
               </div>
               <div className="slot-text">
                 <strong>{s.label}</strong>
@@ -147,7 +150,11 @@ export default function UploadScreen() {
                 <small>{s.hint}</small>
                 {st?.checking && <small className="checking">Kontrol ediliyor…</small>}
                 {st?.warnings.map((w) => <small key={w} className="warning">⚠ {w}</small>)}
-                {st && !st.checking && !st.warnings.length && <small className="good">✓ Uygun</small>}
+                {st && !st.checking && !st.warnings.length && (
+                  st.previewable || s.id === 'video'
+                    ? <small className="good">✓ Uygun</small>
+                    : <small className="good">✓ Yüklendi{backendOk ? '' : ' — kontrol sunucuda yapılacak'}</small>
+                )}
               </div>
               {st && (
                 <button className="slot-remove" onClick={(e) => { e.preventDefault(); URL.revokeObjectURL(st.preview); setSlot(s.id, undefined) }}>
