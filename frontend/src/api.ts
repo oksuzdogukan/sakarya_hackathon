@@ -1,0 +1,68 @@
+/**
+ * Backend sözleşmesi (arkadaşın prompt'undaki ile aynı):
+ *   GET  /health
+ *   POST /check        multipart: photo, pose            → CheckResult
+ *   POST /reconstruct  multipart: front,right45,left45 (+ right90,left90,video) → ReconstructResult
+ * GLB, tools/flame_glb.write_glb ile yazılmalı (aynı FLAME topolojisi).
+ */
+export const API_URL: string | undefined = (import.meta.env.VITE_API_URL as string | undefined) || undefined
+
+export type PoseId = 'front' | 'right45' | 'left45' | 'right90' | 'left90'
+
+export interface CheckResult {
+  ok: boolean
+  warnings: string[]
+  yaw_deg?: number
+}
+
+export interface ReconstructResult {
+  id: string
+  glb_url: string
+  texture_url?: string
+  meta: {
+    units?: 'm'
+    timings?: Record<string, number>
+    warnings?: string[]
+    [k: string]: unknown
+  }
+}
+
+const url = (p: string) => new URL(p, API_URL).toString()
+
+export async function health(): Promise<boolean> {
+  if (!API_URL) return false
+  try {
+    const ctl = new AbortController()
+    const t = setTimeout(() => ctl.abort(), 2000)
+    const r = await fetch(url('/health'), { signal: ctl.signal })
+    clearTimeout(t)
+    return r.ok
+  } catch {
+    return false
+  }
+}
+
+export async function checkPhoto(photo: File, pose: PoseId): Promise<CheckResult> {
+  const fd = new FormData()
+  fd.append('photo', photo)
+  fd.append('pose', pose)
+  const r = await fetch(url('/check'), { method: 'POST', body: fd })
+  if (!r.ok) throw new Error(`Kontrol başarısız (${r.status})`)
+  return r.json()
+}
+
+export async function reconstruct(files: Partial<Record<PoseId | 'video', File>>): Promise<ReconstructResult & { glbAbsUrl: string }> {
+  const fd = new FormData()
+  for (const [k, f] of Object.entries(files)) if (f) fd.append(k, f)
+  const r = await fetch(url('/reconstruct'), { method: 'POST', body: fd })
+  if (!r.ok) {
+    let msg = `Model üretilemedi (${r.status})`
+    try {
+      const j = await r.json()
+      if (j?.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail)
+    } catch { /* yanıt JSON değil */ }
+    throw new Error(msg)
+  }
+  const res: ReconstructResult = await r.json()
+  return { ...res, glbAbsUrl: url(res.glb_url) }
+}
