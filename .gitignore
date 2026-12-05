@@ -31,5 +31,11 @@ Thumbs.db
 .env.local
 frontend/.env
 frontend/.env.local
+# Backend çalışma zamanı (yüz verisi / türetilmiş büyük dosyalar)
+backend/cache/
+*.tflite
+*.npy
+# MICA eşlemesi: lisansı yeniden dağıtımı yasaklıyor → repoya girmez (scripts/download_assets.sh indirir)
+assets/mica/
 # TypeScript derleme önbelleği
 *.tsbuildinfo
