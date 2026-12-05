@@ -2,16 +2,30 @@
 assets/flame/*.gif
 assets/flame/*.pdf
 assets/flame/FLAME_texture.npz
-# Kişisel veri: yüz fotoğrafları / videolar / üretilen modeller
+# Kişisel veri: yüz fotoğrafları / videolar / üretilen modeller — ASLA commit'leme
 data/
 outputs/
 debug/
+uploads/
+*.jpg
+*.jpeg
+*.heic
+*.webp
+*.mp4
+*.mov
+*.avi
+*.glb
+!frontend/public/**/*.glb
+# Büyük indirilen model dosyaları (her makinede script ile indirilir)
+*.task
 # Python / Node
 .venv/
 __pycache__/
+*.pyc
 node_modules/
 dist/
 .DS_Store
+Thumbs.db
 # Yerel ortam ayarları
 .env
 .env.local
