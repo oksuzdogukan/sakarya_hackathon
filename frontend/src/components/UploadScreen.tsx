@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type DragEvent as ReactDragEvent } from 'react'
 import { API_URL, checkPhoto, health, reconstruct, type PoseId } from '../api'
 import { loadModel } from '../model/loadModel'
 import { useStore } from '../store'
@@ -22,8 +22,40 @@ const SLOTS: SlotDef[] = [
   { id: 'left45', label: 'Sol çapraz (~45°)', hint: 'Baş sola yaklaşık 45° dönük', required: true, icon: 'l45' },
   { id: 'right90', label: 'Sağ profil (90°)', hint: 'İsteğe bağlı — burun profilini netleştirir', required: false, icon: 'r90' },
   { id: 'left90', label: 'Sol profil (90°)', hint: 'İsteğe bağlı — burun profilini netleştirir', required: false, icon: 'l90' },
+  { id: 'bottom', label: 'Alttan (burun delikleri)', hint: 'İsteğe bağlı — baş geriye eğik, kamera çeneden yukarı bakar; burun delikleri görünsün', required: false, icon: 'bottom' },
   { id: 'video', label: 'Kısa video (5–10 sn)', hint: 'İsteğe bağlı — baş sağdan sola yavaşça döner', required: false, icon: null },
 ]
+
+/**
+ * Dosya adından slot: "front.jpg", "Left45.HEIC", "ali_right-90.jpeg", "on.jpg", "sag_profil.jpg" …
+ * Ad küçük harfe çevrilip harf/rakam dışı karakterler atılır; takma ad adın tamamı, başı ya da sonu olmalı.
+ */
+const NAME_ALIASES: [SlotId, string[]][] = [
+  ['right45', ['right45', 'sag45', 'r45', 'sagcapraz']],
+  ['left45', ['left45', 'sol45', 'l45', 'solcapraz']],
+  ['right90', ['right90', 'sag90', 'r90', 'sagprofil', 'rightprofile']],
+  ['left90', ['left90', 'sol90', 'l90', 'solprofil', 'leftprofile']],
+  ['bottom', ['bottom', 'alttan', 'alt', 'asagidan', 'below', 'under', 'nostril', 'nostrils']],
+  ['front', ['front', 'onden', 'frontal', 'on']],
+  ['video', ['video']],
+]
+const isVideoFile = (f: File) => f.type.startsWith('video/') || /\.(mp4|mov|m4v|webm)$/i.test(f.name)
+
+function slotFromName(file: File): SlotId | null {
+  const base = file.name.replace(/\.[^.]+$/, '')
+  const norm = base
+    .toLocaleLowerCase('tr')
+    .replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c')
+    .replace(/[^a-z0-9]/g, '')
+  for (const [id, aliases] of NAME_ALIASES) {
+    for (const a of aliases) {
+      if (norm === a) return id
+      // kısa takma adlar ("on", "r45") yalnız tam eşleşir: "jonathan" ön sayılmasın
+      if (a.length >= 4 && (norm.startsWith(a) || norm.endsWith(a))) return id
+    }
+  }
+  return isVideoFile(file) ? 'video' : null
+}
 
 interface SlotState {
   file: File
@@ -40,8 +72,17 @@ export default function UploadScreen() {
   const [busy, setBusy] = useState<null | { step: string; t0: number }>(null)
   const [elapsed, setElapsed] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [dragSlot, setDragSlot] = useState<SlotId | 'bulk' | null>(null)
+  const [bulkNote, setBulkNote] = useState<{ ok: string[]; skipped: string[] } | null>(null)
 
   useEffect(() => { health().then(setBackendOk) }, [])
+  // Bırakma alanı dışına düşen dosyayı tarayıcı açıp sayfadan çıkmasın.
+  useEffect(() => {
+    const stop = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault() }
+    window.addEventListener('dragover', stop)
+    window.addEventListener('drop', stop)
+    return () => { window.removeEventListener('dragover', stop); window.removeEventListener('drop', stop) }
+  }, [])
   // Geliştirme: ?demo=1 → şablon kafayı doğrudan aç (diğer parametreler App'te uygulanır).
   useEffect(() => {
     if (new URLSearchParams(location.search).has('demo')) runDemo()
@@ -77,6 +118,30 @@ export default function UploadScreen() {
     }
     setSlot(slot.id, { file, preview, checking: false, warnings, previewable: local.previewable })
   }
+
+  const onBulk = (list: FileList | null | undefined) => {
+    const files = Array.from(list ?? [])
+    if (!files.length) return
+    const assigned = new Map<SlotId, File>()
+    const skipped: string[] = []
+    for (const f of files) {
+      const id = slotFromName(f)
+      if (!id || assigned.has(id)) skipped.push(f.name)
+      else assigned.set(id, f)
+    }
+    for (const [id, f] of assigned) onFile(SLOTS.find((s) => s.id === id)!, f)
+    const label = (id: SlotId) => SLOTS.find((s) => s.id === id)!.label
+    setBulkNote({ ok: [...assigned].map(([id, f]) => `${f.name} → ${label(id)}`), skipped })
+  }
+
+  // Sürükle-bırak olayları: hem toplu alan hem tek tek kutular
+  const dropProps = (target: SlotId | 'bulk', onFiles: (files: FileList) => void) => ({
+    onDragOver: (e: ReactDragEvent) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (dragSlot !== target) setDragSlot(target) },
+    onDragLeave: (e: ReactDragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragSlot(null)
+    },
+    onDrop: (e: ReactDragEvent) => { e.preventDefault(); setDragSlot(null); onFiles(e.dataTransfer.files) },
+  })
 
   const missing = SLOTS.filter((s) => s.required && !slots[s.id])
   const canRun = missing.length === 0 && !busy && backendOk
@@ -127,16 +192,44 @@ export default function UploadScreen() {
         </span>
       </header>
 
+      <label className={`bulk-drop ${dragSlot === 'bulk' ? 'dragover' : ''}`} {...dropProps('bulk', onBulk)}>
+        <input
+          type="file"
+          multiple
+          accept="image/*,.heic,.heif,video/*,.mov,.mp4"
+          hidden
+          onChange={(e) => { onBulk(e.target.files); e.target.value = '' }}
+        />
+        <strong>Tüm dosyaları buraya sürükleyin ya da tıklayıp birlikte seçin</strong>
+        <small>
+          Dosya adları pozu belirtmeli: <code>front</code>, <code>right45</code>, <code>left45</code>,{' '}
+          <code>right90</code>, <code>left90</code>, <code>bottom</code>, <code>video</code> (ör. <code>front.jpg</code>, <code>ali_left45.heic</code>).
+          Adı uymayanları aşağıdaki kutulara tek tek bırakın.
+        </small>
+        {bulkNote && (
+          <div className="bulk-note">
+            {bulkNote.ok.map((t) => <small key={t} className="good">✓ {t}</small>)}
+            {bulkNote.skipped.map((t) => (
+              <small key={t} className="warning">⚠ {t}: hangi poz olduğu anlaşılamadı, ilgili kutuya sürükleyin</small>
+            ))}
+          </div>
+        )}
+      </label>
+
       <div className="slots">
         {SLOTS.map((s) => {
           const st = slots[s.id]
           return (
-            <label key={s.id} className={`slot ${s.required ? 'req' : 'opt'} ${st ? 'filled' : ''} ${st?.warnings.length ? 'warn' : ''}`}>
+            <label
+              key={s.id}
+              className={`slot ${s.required ? 'req' : 'opt'} ${st ? 'filled' : ''} ${st?.warnings.length ? 'warn' : ''} ${dragSlot === s.id ? 'dragover' : ''}`}
+              {...dropProps(s.id, (fl) => onFile(s, fl[0]))}
+            >
               <input
                 type="file"
                 accept={s.id === 'video' ? 'video/*,.mov,.mp4' : 'image/*,.heic,.heif'}
                 hidden
-                onChange={(e) => onFile(s, e.target.files?.[0])}
+                onChange={(e) => { onFile(s, e.target.files?.[0]); e.target.value = '' }}
               />
               <div className="slot-media">
                 {st && st.previewable ? (
@@ -148,6 +241,7 @@ export default function UploadScreen() {
                 <strong>{s.label}</strong>
                 <span className={`badge ${s.required ? 'must' : ''}`}>{s.required ? 'Zorunlu' : 'İsteğe bağlı'}</span>
                 <small>{s.hint}</small>
+                {!st && <small className="drop-hint">Tıklayın ya da dosyayı buraya sürükleyin</small>}
                 {st?.checking && <small className="checking">Kontrol ediliyor…</small>}
                 {st?.warnings.map((w) => <small key={w} className="warning">⚠ {w}</small>)}
                 {st && !st.checking && !st.warnings.length && (

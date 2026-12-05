@@ -4,8 +4,12 @@
 | Yöntem | Yol | Girdi | Çıktı |
 |---|---|---|---|
 | GET | `/health` | — | 200 |
-| POST | `/check` | multipart: `photo`, `pose` (`front` \| `right45` \| `left45` \| `right90` \| `left90`) | `{ok, warnings: [str], yaw_deg}` |
-| POST | `/reconstruct` | multipart: `front`, `right45`, `left45` (zorunlu); `right90`, `left90`, `video` (opsiyonel) | `{id, glb_url, meta}` |
+| POST | `/check` | multipart: `photo`, `pose` (`front` \| `right45` \| `left45` \| `right90` \| `left90` \| `bottom`) | `{ok, warnings: [str], yaw_deg}` |
+| POST | `/reconstruct` | multipart: `front`, `right45`, `left45` (zorunlu); `right90`, `left90`, `bottom`, `video` (opsiyonel) | `{id, glb_url, meta}` |
+
+- `bottom` (alttan çekim): baş geriye eğik (yaklaşık 30–45° yukarı), sağa-sola dönük değil (yaw ≈ 0°);
+  burun delikleri ve burun ucu alttan görünür. Burun tabanı / delik şekli ve alt görünüm dokusu için.
+  Backend henüz kullanmıyorsa `/reconstruct`'ta yok sayabilir; `/check` hata dönerse frontend sessizce geçer.
 
 - `glb_url` backend'e göre göreli olabilir (`/outputs/<id>/head.glb`); frontend `VITE_API_URL` ile birleştirir.
 - `meta`: `{units: "m", timings: {adım: saniye}, warnings: [str]}` — anchor vb. GÖNDERMEYE GEREK YOK.

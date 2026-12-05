@@ -2,7 +2,7 @@
  * Backend sözleşmesi (arkadaşın prompt'undaki ile aynı):
  *   GET  /health
  *   POST /check        multipart: photo, pose            → CheckResult
- *   POST /reconstruct  multipart: front,right45,left45 (+ right90,left90,video) → ReconstructResult
+ *   POST /reconstruct  multipart: front,right45,left45 (+ right90,left90,bottom,video) → ReconstructResult
  * GLB, tools/flame_glb.write_glb ile yazılmalı (aynı FLAME topolojisi).
  */
 // Build (npm run build) FastAPI'den aynı adresten sunulur → API her zaman sayfanın kendi adresi;
@@ -12,7 +12,8 @@ export const API_URL: string | undefined = import.meta.env.PROD
   ? sameOrigin
   : (import.meta.env.VITE_API_URL as string | undefined) || undefined
 
-export type PoseId = 'front' | 'right45' | 'left45' | 'right90' | 'left90'
+/** bottom: alttan çekim (baş geriye eğik, burun delikleri görünür). */
+export type PoseId = 'front' | 'right45' | 'left45' | 'right90' | 'left90' | 'bottom'
 
 export interface CheckResult {
   ok: boolean
