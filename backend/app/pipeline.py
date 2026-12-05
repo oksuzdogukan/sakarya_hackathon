@@ -90,14 +90,14 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
     warnings: list[str] = []
 
     with T("load"):
-        order = [k for k in ("front", "right45", "left45", "right90", "left90") if k in images]
+        order = [k for k in ("front", "right45", "left45", "right90", "left90", "bottom") if k in images]
         order += [k for k in images if k not in order]
         views = [load_image(images[k], k) for k in order]
     with T("landmarks"):
         for v in views:
             detect(v)
             segment(v)
-            v.warnings = quality_check(v, v.name if v.name in POSE_YAW else None)
+            v.warnings = quality_check(v, v.name if v.name in POSE_YAW or v.name == "bottom" else None)
     if views[0].lmk is None:
         raise ValueError("Ön fotoğrafta yüz bulunamadı. Yüzünüzün tamamen göründüğü bir fotoğraf çekin.")
     used = [v for v in views if v.lmk is not None]
@@ -122,7 +122,9 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
     with T("texture"):
         tex = build_texture([v.image for v in tex_views], r.R + [e[1] for e in r.extra_views],
                             r.t + [e[2] for e in r.extra_views], r.K + [e[3] for e in r.extra_views], r.verts,
-                            segs=[v.seg for v in tex_views], debug_prefix=str(dbg / "tex") if config.DEBUG else None)
+                            segs=[v.seg for v in tex_views], nose_pref=[v.name in ("front", "bottom") for v in tex_views],
+                            no_ear=[v.name.endswith("90") for v in tex_views],
+                            debug_prefix=str(dbg / "tex") if config.DEBUG else None)
         cv2.imwrite(str(out_dir / "texture.png"), cv2.cvtColor(tex, cv2.COLOR_RGB2BGR))
     with T("export"):
         verts_m = r.verts * s

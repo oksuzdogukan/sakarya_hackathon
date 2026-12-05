@@ -23,6 +23,9 @@ DETECT_SIDE = 1280       # landmark tespiti için
 
 # Poz kuralı: yaw_deg > 0  → kişinin SAĞ yanağı kameraya dönük (kişi başını kendi soluna çevirmiş).
 POSE_YAW = {"front": 0.0, "right45": 45.0, "left45": -45.0, "right90": 90.0, "left90": -90.0}
+# Alttan çekim (bottom): yaw ≈ 0, baş geriye yatık. MediaPipe pitch'i baş geriye yatınca eksi verir ve gerçek
+# açıyı küçük ölçer (dev setinde ~35° yatık çekim → −20°).
+BOTTOM_MIN_TILT = -10.0
 YAW_TOL = 20.0
 
 _lock = threading.Lock()
@@ -174,6 +177,13 @@ def quality_check(view: View, expected_pose: str | None) -> list[str]:
                     warns.append("Başınızı biraz daha az çevirin.")
             if np.sign(yaw) != np.sign(exp) and abs(yaw) > 10:
                 warns.append("Başınızı diğer tarafa çevirmeniz gerekiyor.")
+    if expected_pose == "bottom":
+        if view.yaw_deg is not None and abs(view.yaw_deg) > YAW_TOL:
+            warns.append("Başınızı sağa ya da sola çevirmeden, yalnız geriye yatırarak çekin.")
+        if view.pitch_deg is not None and view.pitch_deg > BOTTOM_MIN_TILT:
+            warns.append("Burun delikleriniz görünmüyor. Başınızı biraz daha geriye yatırıp tekrar çekin.")
+        warns += _condition_checks(view, front=False)
+        return warns
     if view.pitch_deg is not None and abs(view.pitch_deg) > 25:
         warns.append("Başınızı çok eğmeyin, düz tutun.")
     if view.yaw_deg is not None and abs(view.yaw_deg) < 60:

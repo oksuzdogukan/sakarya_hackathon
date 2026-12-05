@@ -12,7 +12,7 @@ from . import config, pipeline
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("api")
-POSES = {"front", "right45", "left45"}
+POSES = {"front", "right45", "left45", "right90", "left90", "bottom"}
 
 
 @asynccontextmanager
@@ -52,10 +52,11 @@ def reconstruct(
     left45: UploadFile = File(...),
     right90: UploadFile | None = File(None),
     left90: UploadFile | None = File(None),
+    bottom: UploadFile | None = File(None),
     video: UploadFile | None = File(None),
 ):
     images = {"front": front.file.read(), "right45": right45.file.read(), "left45": left45.file.read()}
-    for name, f in (("right90", right90), ("left90", left90)):
+    for name, f in (("right90", right90), ("left90", left90), ("bottom", bottom)):
         if f is not None:
             images[name] = f.file.read()
     try:
