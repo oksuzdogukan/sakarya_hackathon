@@ -1,0 +1,14 @@
+# FLAME: sadece gereken dosyalar repoda (repo private!). Büyük/gereksiz olanlar hariç
+assets/flame/*.gif
+assets/flame/*.pdf
+assets/flame/FLAME_texture.npz
+# Kişisel veri: yüz fotoğrafları / videolar / üretilen modeller
+data/
+outputs/
+debug/
+# Python / Node
+.venv/
+__pycache__/
+node_modules/
+dist/
+.DS_Store
