@@ -114,6 +114,14 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
         or (v.lmk is None and v.name.endswith("90")))]
     with T("fit"):
         r = fit(used, sil_views=sil_views)
+    # profil (±90°) burun hattı için kullanılamadıysa sessiz kalma: burun bu durumda ortalamaya yakın kalır
+    for v in views:
+        if v.name.endswith("90"):
+            e = r.sil_err.get(v.name)
+            if e is None or e[1] is None:
+                log.warning("siluet: %s burun hattı için kullanılamadı (hata %s)", v.name, e)
+                warnings.append(f"'{v.name}' profil fotoğrafından burun hattı çıkarılamadı. Sade bir arka planın "
+                                "önünde, tam yandan ve saçlar yüzü kapatmayacak şekilde tekrar çekin.")
     with T("scale"):
         s, w = metric_scale(used, r.verts)
         if w:
@@ -124,6 +132,7 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
                             r.t + [e[2] for e in r.extra_views], r.K + [e[3] for e in r.extra_views], r.verts,
                             segs=[v.seg for v in tex_views], nose_pref=[v.name in ("front", "bottom") for v in tex_views],
                             no_ear=[v.name.endswith("90") for v in tex_views],
+                            names=[v.name for v in tex_views],
                             debug_prefix=str(dbg / "tex") if config.DEBUG else None)
         cv2.imwrite(str(out_dir / "texture.png"), cv2.cvtColor(tex, cv2.COLOR_RGB2BGR))
     with T("export"):
