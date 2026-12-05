@@ -328,12 +328,30 @@ def fit(views: list[View], iters_rigid: int = 60, iters_shape: int = 300, iters_
     # 4) profil siluetiyle burun inceltme (hata olursa 3. aşama sonucu kalır)
     extra, sil_err, sil_dbg = [], {}, []
     if sil_views and iters_sil > 0:
+        # aşama shape/rot/trans'ı yerinde günceller ve extra_off'a burun fonksiyonu ekler:
+        # hata ya da sayısal bozulma olursa hepsi 3. aşama sonucuna geri alınır
+        saved = {p: p.detach().clone() for p in (shape, rot, trans, delta)}
+
+        def rollback(reason: str):
+            with torch.no_grad():
+                for p, val in saved.items():
+                    p.copy_(val)
+            delta.requires_grad_(True)
+            extra_off.clear()
+            log.warning("siluet aşaması geri alındı: %s", reason)
+            return [], {}, []
+
         try:
             extra, sil_err, sil_dbg = _silhouette_stage(
                 views, sil_views, mesh, delta, rot, trans, Ks, lmk_loss, lap0, nose_t, iters_sil,
                 shape=shape, extra_off=extra_off)
+            with torch.no_grad():
+                ok = all(bool(torch.isfinite(p).all()) for p in saved) and bool(torch.isfinite(mesh(True)).all())
+            if not ok:
+                extra, sil_err, sil_dbg = rollback("sonuçta NaN/sonsuz değer")
         except Exception:   # noqa: BLE001 — sağlamlık: siluet aşaması isteğe bağlı
-            log.exception("siluet aşaması atlandı")
+            log.exception("siluet aşaması hata verdi")
+            extra, sil_err, sil_dbg = rollback("hata")
 
     with torch.no_grad():
         v = mesh(True)
@@ -374,7 +392,7 @@ def _sil_loss(v, R, t, K, tg, sel, tau, nose_mask, use_nose=True):
     P = (tri * torch.as_tensor(bary, device=dev)[:, :, None]).sum(1) @ R.T + t
     uv = torch.stack([K[0, 0] * P[:, 0] / P[:, 2] + K[0, 2], K[1, 1] * P[:, 1] / P[:, 2] + K[1, 2]], -1)
     uvn = uv.detach().cpu().numpy()
-    scale = max(float(np.ptp(uvn[:, 1])), 1.0) if use_nose else max(float(np.ptp(uvn[:, 1])), 1.0)
+    scale = max(float(np.ptp(uvn[:, 1])), 1.0)
     d, j = tg.tree.query(uvn)
     tgt = torch.tensor(tg.pts[j], device=dev)
     e = (uv - tgt).norm(dim=-1) / scale * 100.0
