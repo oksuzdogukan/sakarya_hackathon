@@ -22,6 +22,10 @@ interface State {
   viewNonce: number           // aynı görünüme tekrar basınca da kamera dönsün
   mode: CompareMode
   curtain: number             // 0..1 perde çizgisi konumu
+  showMeasures: boolean       // 3D ölçüm çizgileri
+  showDiff: boolean           // "sonrası" modelinde mm fark haritası
+  toggleMeasures: () => void
+  toggleDiff: () => void
 
   setModel: (m: HeadModel, genTimeMs: number | null) => void
   clearModel: () => void
@@ -51,6 +55,10 @@ export const useStore = create<State>((set, get) => ({
   viewNonce: 0,
   mode: 'edit',
   curtain: 0.5,
+  showMeasures: false,
+  showDiff: false,
+  toggleMeasures: () => set({ showMeasures: !get().showMeasures }),
+  toggleDiff: () => set({ showDiff: !get().showDiff }),
 
   setModel: (model, genTimeMs) =>
     set({

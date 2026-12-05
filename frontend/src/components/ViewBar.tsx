@@ -11,7 +11,9 @@ const MODES: { id: CompareMode; label: string }[] = [
 export default function ViewBar() {
   const view = useStore((s) => s.view)
   const mode = useStore((s) => s.mode)
-  const { setView, setMode } = useStore.getState()
+  const showMeasures = useStore((s) => s.showMeasures)
+  const showDiff = useStore((s) => s.showDiff)
+  const { setView, setMode, toggleMeasures, toggleDiff } = useStore.getState()
   return (
     <div className="viewbar">
       <div className="seg views">
@@ -29,6 +31,14 @@ export default function ViewBar() {
             {m.label}
           </button>
         ))}
+      </div>
+      <div className="seg toggles">
+        <button className={showMeasures ? 'on' : ''} onClick={toggleMeasures} aria-pressed={showMeasures}>
+          📐 Ölçüm çizgileri
+        </button>
+        <button className={showDiff ? 'on' : ''} onClick={toggleDiff} aria-pressed={showDiff}>
+          🌡 Fark haritası
+        </button>
       </div>
     </div>
   )

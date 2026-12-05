@@ -7,6 +7,7 @@ import ViewBar from './components/ViewBar'
 import ExportMenu from './components/ExportMenu'
 import { TOOLS } from './deform/tools'
 import { VIEW_BY_ID, type ViewId } from './views'
+import { buildPafta } from './pafta'
 
 function useShortcuts() {
   useEffect(() => {
@@ -38,6 +39,15 @@ function useUrlState() {
     if (view && view in VIEW_BY_ID) s.setView(view as ViewId)
     const mode = q.get('mode')
     if (mode === 'side' || mode === 'curtain' || mode === 'edit') s.setMode(mode)
+    if (q.get('measures') === '1') useStore.setState({ showMeasures: true })
+    if (q.get('diff') === '1') useStore.setState({ showDiff: true })
+    // ?pafta=preview → paftayı üretip sayfada göster (geliştirme/test için)
+    if (q.get('pafta') === 'preview') {
+      setTimeout(() => {
+        const url = buildPafta().toDataURL('image/png')
+        document.body.innerHTML = `<img src="${url}" style="width:100%;display:block">`
+      }, 1500)
+    }
   }, [model])
 }
 

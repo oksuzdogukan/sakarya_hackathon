@@ -37,3 +37,5 @@ backend/cache/
 *.npy
 # MICA eşlemesi: lisansı yeniden dağıtımı yasaklıyor → repoya girmez (scripts/download_assets.sh indirir)
 assets/mica/
+# TypeScript derleme önbelleği
+*.tsbuildinfo
