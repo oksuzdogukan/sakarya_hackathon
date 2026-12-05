@@ -142,6 +142,10 @@ def quality_check(view: View, expected_pose: str | None) -> list[str]:
     """Kullanıcıya gösterilecek Türkçe, teknik olmayan uyarılar."""
     warns: list[str] = []
     if view.lmk is None:
+        if expected_pose in ("right90", "left90"):
+            # Tam profilde MediaPipe yüzü çoğu zaman bulamaz; bu beklenir. Profil yalnız siluet (burun konturu)
+            # için kullanılır, o yüzden yalnız kafanın segmenter'la seçilebildiğini ve görüntü kalitesini denetle.
+            return _profile_checks(view)
         warns.append("Fotoğrafta yüz bulunamadı. Yüzünüzün tamamen göründüğü, iyi ışıklı bir fotoğraf çekin.")
         return warns
     if view.n_faces > 1:
@@ -155,18 +159,7 @@ def quality_check(view: View, expected_pose: str | None) -> list[str]:
         warns.append("Yüz fotoğrafta çok küçük. Telefonu biraz daha yaklaştırın.")
 
     xi0, yi0 = max(int(x0), 0), max(int(y0), 0)
-    crop = view.image[yi0 : max(int(y1), yi0 + 2), xi0 : max(int(x1), xi0 + 2)]
-    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
-    if gray.size > 0:
-        g = cv2.resize(gray, (256, max(1, round(256 * gray.shape[0] / max(gray.shape[1], 1)))))
-        sharp = cv2.Laplacian(g, cv2.CV_64F).var()
-        if sharp < 25:
-            warns.append("Fotoğraf bulanık. Telefonu sabit tutup tekrar çekin.")
-        m = float(g.mean())
-        if m < 60:
-            warns.append("Fotoğraf çok karanlık. Daha aydınlık bir yerde çekin.")
-        elif m > 215:
-            warns.append("Fotoğraf çok parlak. Doğrudan ışığa ya da flaşa bakmadan tekrar çekin.")
+    warns += _image_checks(view.image[yi0 : max(int(y1), yi0 + 2), xi0 : max(int(x1), xi0 + 2)])
 
     if expected_pose in POSE_YAW and view.yaw_deg is not None:
         exp = POSE_YAW[expected_pose]
@@ -186,6 +179,38 @@ def quality_check(view: View, expected_pose: str | None) -> list[str]:
     if view.yaw_deg is not None and abs(view.yaw_deg) < 60:
         warns += _condition_checks(view, front=abs(view.yaw_deg) < 15)
     return warns
+
+
+PROFILE_MIN_HEAD_FRAC = 0.01   # yüz+saç pikseli / görüntü; bunun altında kafa seçilemedi sayılır
+
+
+def _image_checks(crop: np.ndarray) -> list[str]:
+    """Kırpılmış yüz/kafa bölgesinde bulanıklık ve parlaklık."""
+    warns: list[str] = []
+    if crop.size == 0:
+        return warns
+    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+    g = cv2.resize(gray, (256, max(1, round(256 * gray.shape[0] / max(gray.shape[1], 1)))))
+    if cv2.Laplacian(g, cv2.CV_64F).var() < 25:
+        warns.append("Fotoğraf bulanık. Telefonu sabit tutup tekrar çekin.")
+    m = float(g.mean())
+    if m < 60:
+        warns.append("Fotoğraf çok karanlık. Daha aydınlık bir yerde çekin.")
+    elif m > 215:
+        warns.append("Fotoğraf çok parlak. Doğrudan ışığa ya da flaşa bakmadan tekrar çekin.")
+    return warns
+
+
+def _profile_checks(view: View) -> list[str]:
+    """Yüz noktaları bulunamayan profil (±90°) fotoğrafı: segmenter kafayı seçebiliyor mu, kalite yeterli mi."""
+    if view.seg is None:
+        segment(view)
+    head = (view.seg == SEG_FACE) | (view.seg == SEG_HAIR)
+    if head.mean() < PROFILE_MIN_HEAD_FRAC or not (view.seg == SEG_FACE).any():
+        return ["Profil fotoğrafında başınız seçilemedi. Yan dönüp başınızın tamamen göründüğü, sade bir "
+                "arka planın önünde tekrar çekin."]
+    ys, xs = np.nonzero(view.seg == SEG_FACE)
+    return _image_checks(view.image[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1])
 
 
 # Şartname çekim koşulları: gözlüksüz, nötr ifade, alın açık, eşit ışık.
