@@ -44,8 +44,7 @@ class Timer:
 
 def check_photo(data: bytes, pose: str) -> dict:
     v = detect(load_image(data, pose))
-    if v.lmk is not None:
-        segment(v)   # alın / saç kontrolü için
+    segment(v)   # alın / saç kontrolü; yüz noktası bulunamayan profilde kafa siluetinin varlığı
     warns = quality_check(v, pose)
     return {"ok": len(warns) == 0, "warnings": warns,
             "yaw_deg": None if v.yaw_deg is None else round(float(v.yaw_deg), 1)}
@@ -107,6 +106,8 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
             warnings.append(f"'{v.name}' fotoğrafında yüz bulunamadı; bu fotoğraf kullanılmadı.")
 
     from .silhouette import PROFILE_MIN_YAW, silhouette_debug
+    # Not: ±90° fotoğrafında yüz bulunursa landmark'ları fit'e GİRER (burun şekli için belirleyici; dışarıda
+    # bırakmak dev setinde burnu belirgin şekilde bozdu).
     # siluet görünümleri: çok dönük (ör. ±60–90°) ya da yüzü bulunamayan profil fotoğrafları
     sil_views = [v for v in views if v.seg is not None and (
         (v.lmk is not None and v.yaw_deg is not None and abs(v.yaw_deg) >= PROFILE_MIN_YAW)

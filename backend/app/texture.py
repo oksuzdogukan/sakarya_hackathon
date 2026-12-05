@@ -17,6 +17,9 @@ from . import config
 from .flame import get_flame, get_masks, get_uv
 from .render import raycast
 
+NOSE_FALLOFF = 0.012     # burun maskesinden bu mesafede (m) ön-görüntü önceliği sıfıra iner
+NOSE_SIDE_DAMP = 0.95    # burunda yan görüntülerin ağırlığı bu oranda kısılır
+
 
 @lru_cache(maxsize=2)
 def uv_raster(size: int):
@@ -126,9 +129,16 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
     Nrm /= np.linalg.norm(Nrm, axis=1, keepdims=True) + 1e-12
 
     n_tex = len(ty)
+    # burun bölgesi (yumuşak geçişli): burun deliği gölgeleri her görüntüde mesh'in farklı yerine düşüyor
+    # ve görüntüler karışınca "üst üste binmiş burunlar" oluşuyordu → burunda ön görüntü baskın.
+    from scipy.spatial import cKDTree
+    nose = get_masks()["nose"]
+    dn, _ = cKDTree(verts[nose]).query(verts)
+    nose_v = np.clip(1.0 - dn / NOSE_FALLOFF, 0.0, 1.0)
+    nose_w = (nose_v[tri] * bary).sum(1)
     cols, wts = [], []
     segs = segs or [None] * len(images)
-    for img, R, t, K, seg in zip(images, Rs, ts, Ks, segs):
+    for vi_, (img, R, t, K, seg) in enumerate(zip(images, Rs, ts, Ks, segs)):
         h, w = img.shape[:2]
         Pc = P @ R.T + t
         nc = Nrm @ R.T
@@ -149,6 +159,8 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
         inside = (u >= 1) & (u < w - 2) & (v >= 1) & (v < h - 2)
         edge = np.minimum.reduce([u, v, w - 1 - u, h - 1 - v]) / (0.03 * max(h, w))
         wgt = np.clip(cosv, 0, 1) ** 3 * visible * inside * np.clip(edge, 0, 1)
+        if vi_ != front_index:
+            wgt = wgt * (1.0 - NOSE_SIDE_DAMP * nose_w)
         if seg is not None:
             # arka plan / kıyafet: maskeyi biraz büyütüp (kenar renk sızması) bu texel'leri at
             bad = np.isin(seg, (0, 4)).astype(np.uint8)
@@ -179,11 +191,14 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
         L = np.zeros((size, size, 3), np.float32); W = np.zeros((size, size), np.float32)
         L[ty, tx] = c; W[ty, tx] = w
         layers.append(_pull_push(L, W > 0)); lw.append(W)
-    # keskin ağırlıklar: her texel için en iyi görüntüye yakın
+    # her texel tek görüntüden (en yüksek ağırlık). Görüntüler arası küçük hizalama farkı (özellikle kulak,
+    # saç: landmark'la sabitlenmeyen bölgeler) ağırlıklı karışımda hayalet kopya ("çift kulak") üretiyordu.
+    # Geçişleri çok bantlı karışım yumuşatır: alçak frekanslar bulanık maskeyle karışır, ayrıntı tek kaynaktan.
     wstack = np.stack(lw)
-    wsharp = wstack ** 2
+    best = wstack.argmax(0)
+    wsharp = [((best == i) & (wstack[i] > 0)).astype(np.float32) for i in range(len(lw))]
     total = wstack.sum(0)
-    tex = _multiband(layers, [w for w in wsharp], levels=5)
+    tex = _multiband(layers, wsharp, levels=5)
 
     covered = total > 1e-3
     filled = _pull_push(tex, covered)
