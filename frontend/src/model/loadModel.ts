@@ -69,7 +69,7 @@ export async function loadModel(
     )
   }
 
-  const g2f = Uint32Array.from(topo.glb_to_flame)
+  const g2f = pickVertexMapping(pos, topo, opts.meta)
   const base = new Float32Array(topo.flame_vertex_count * 3)
   for (let i = 0; i < pos.count; i++) {
     const f = g2f[i]
@@ -88,6 +88,51 @@ export async function loadModel(
   material.metalness = 0
 
   return { ...opts, geometry, material, base, flameFaces, glbToFlame: g2f, topo, glbBytes }
+}
+
+/**
+ * GLB vertex → FLAME vertex eşlemesini seçer. Adaylar sırayla denenir:
+ *   1. meta.glb_to_flame (backend açıkça gönderdiyse)
+ *   2. meta.seam_duplicates: ilk 5023 vertex FLAME sırası + [[glbIdx, flameIdx], ...]
+ *   3. topology.json (tools/flame_glb.write_glb sırası)
+ * Doğrulama: aynı FLAME vertex'ine düşen dikiş kopyaları aynı konumda olmalı.
+ */
+function pickVertexMapping(
+  pos: THREE.BufferAttribute,
+  topo: Topology,
+  meta?: Record<string, unknown>,
+): Uint32Array {
+  const n = topo.flame_vertex_count
+  const candidates: [string, Uint32Array][] = []
+  const m = meta as { glb_to_flame?: number[]; seam_duplicates?: [number, number][] } | undefined
+  if (Array.isArray(m?.glb_to_flame) && m.glb_to_flame.length === pos.count) {
+    candidates.push(['meta.glb_to_flame', Uint32Array.from(m.glb_to_flame)])
+  }
+  if (Array.isArray(m?.seam_duplicates) && n + m.seam_duplicates.length === pos.count) {
+    const a = new Uint32Array(pos.count)
+    for (let i = 0; i < n; i++) a[i] = i
+    for (const [g, f] of m.seam_duplicates) a[g] = f
+    candidates.push(['meta.seam_duplicates', a])
+  }
+  candidates.push(['topology.json', Uint32Array.from(topo.glb_to_flame)])
+
+  for (const [name, g2f] of candidates) {
+    const first = new Int32Array(n).fill(-1)
+    let ok = true
+    for (let i = 0; i < pos.count && ok; i++) {
+      const f = g2f[i]
+      if (f >= n) { ok = false; break }
+      const j = first[f]
+      if (j < 0) { first[f] = i; continue }
+      const d = Math.hypot(pos.getX(i) - pos.getX(j), pos.getY(i) - pos.getY(j), pos.getZ(i) - pos.getZ(j))
+      if (d > 1e-5) ok = false
+    }
+    if (ok && !first.includes(-1)) {
+      if (name !== 'topology.json') console.info(`[model] vertex eşlemesi: ${name}`)
+      return g2f
+    }
+  }
+  throw new Error('Model vertex sırası tanınamadı. Backend meta içinde glb_to_flame ya da seam_duplicates göndermeli.')
 }
 
 /** FLAME topolojisinde (dikişsiz) birim vertex normalleri. */

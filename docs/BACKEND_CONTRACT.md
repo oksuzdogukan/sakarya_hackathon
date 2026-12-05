@@ -23,6 +23,10 @@ model, masks, vt, ft = load_flame_template("assets/flame")
 write_glb(out_path, v, model["f"], vt, ft, texture_png=png_bytes)
 ```
 
+- **Alternatif (backend'in şu anki yöntemi, frontend destekliyor):** ilk 5023 vertex FLAME sırasında,
+  dikiş kopyaları sonda ve `meta.seam_duplicates = [[glb_idx, flame_idx], ...]` gönderiliyor.
+  Ya da doğrudan `meta.glb_to_flame` (GLB vertex başına FLAME indeksi). Frontend adayları sırayla dener,
+  dikiş kopyalarının aynı konumda olmasıyla doğrular. `meta.anchors` gerekmez, frontend kendi anchor'larını kullanır.
 - Vertex sırası yalnız `(f, ft)` topolojisine bağlı; frontend `frontend/public/flame/topology.json` içindeki
   `glb_to_flame`, anchor'lar, burun maskesi ve ayna eşlemesini kişiden bağımsız kullanır.
   Topoloji farklıysa frontend "Model topolojisi beklenenden farklı" hatası verir.
