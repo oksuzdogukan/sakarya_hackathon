@@ -603,7 +603,7 @@ def metric_scale(views: list[View], verts: np.ndarray) -> tuple[float, str | Non
     ipd_mesh = np.linalg.norm(verts[m["left_eyeball"]].mean(0) - verts[m["right_eyeball"]].mean(0))
     ests = []
     for v in views:
-        if v.lmk is None or v.yaw_deg is None or abs(v.yaw_deg) > 15:
+        if v.lmk is None or v.yaw_deg is None or abs(v.yaw_deg) > 15 or v.name == "bottom":   # yatık baş: iris kısalır
             continue
         dl, dr = iris_diameter_px(v)
         ipd_px = np.linalg.norm(v.lmk[468] - v.lmk[473])

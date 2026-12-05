@@ -1,5 +1,5 @@
 """Klasördeki fotoğraflarla pipeline'ı sunucusuz çalıştırır.
-Kullanım: python scripts/run_local.py data/ben   (front.*, right45.*, left45.*, ops. right90.*, left90.*)"""
+Kullanım: python scripts/run_local.py data/ben   (front.*, right45.*, left45.*, ops. right90.*, left90.*, bottom.*)"""
 import json
 import logging
 import sys
@@ -12,7 +12,7 @@ from app import pipeline  # noqa: E402
 d = Path(sys.argv[1])
 imgs = {}
 for p in sorted(d.iterdir()):
-    if p.stem in ("front", "right45", "left45", "right90", "left90") and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"):
+    if p.stem in ("front", "right45", "left45", "right90", "left90", "bottom") and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"):
         imgs[p.stem] = p.read_bytes()
 print("görüntüler:", list(imgs))
 pipeline.warmup()

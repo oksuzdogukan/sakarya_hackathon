@@ -19,6 +19,7 @@ from .render import raycast
 
 NOSE_FALLOFF = 0.012     # burun maskesinden bu mesafede (m) ön-görüntü önceliği sıfıra iner
 NOSE_SIDE_DAMP = 0.95    # burunda yan görüntülerin ağırlığı bu oranda kısılır
+EAR_FALLOFF = 0.01       # profil görüntülerinin kulaktan dışlanma geçişi (m)
 
 
 @lru_cache(maxsize=2)
@@ -116,7 +117,8 @@ def _match_color(src: np.ndarray, ref: np.ndarray, overlap: np.ndarray) -> np.nd
 
 
 def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size: int | None = None,
-                  front_index: int = 0, debug_prefix=None, segs: list | None = None) -> np.ndarray:
+                  front_index: int = 0, debug_prefix=None, segs: list | None = None,
+                  nose_pref: list | None = None, no_ear: list | None = None) -> np.ndarray:
     """images: RGB uint8, kameralar FLAME→OpenCV (X_cam = R X + t). segs: ops. sınıf maskeleri
     (arka plan / kıyafet piksellerinden renk alınmaz). Döner: (size,size,3) uint8."""
     size = size or config.TEXTURE_SIZE
@@ -136,6 +138,13 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
     dn, _ = cKDTree(verts[nose]).query(verts)
     nose_v = np.clip(1.0 - dn / NOSE_FALLOFF, 0.0, 1.0)
     nose_w = (nose_v[tri] * bary).sum(1)
+    # kulak: tam profil fotoğrafındaki kulak FLAME kulağına oturmuyor (kişinin kulak yeri/şekli farklı) →
+    # kaymış ikinci bir kulak izi bırakıyordu. Profil görüntüleri kulağa renk vermez; kulak 45°'lerden gelir.
+    m = get_masks()
+    ear = np.concatenate([m["left_ear"], m["right_ear"]])
+    de, _ = cKDTree(verts[ear]).query(verts)
+    ear_v = np.clip(1.0 - de / EAR_FALLOFF, 0.0, 1.0)
+    ear_w = (ear_v[tri] * bary).sum(1)
     cols, wts = [], []
     segs = segs or [None] * len(images)
     for vi_, (img, R, t, K, seg) in enumerate(zip(images, Rs, ts, Ks, segs)):
@@ -159,8 +168,10 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
         inside = (u >= 1) & (u < w - 2) & (v >= 1) & (v < h - 2)
         edge = np.minimum.reduce([u, v, w - 1 - u, h - 1 - v]) / (0.03 * max(h, w))
         wgt = np.clip(cosv, 0, 1) ** 3 * visible * inside * np.clip(edge, 0, 1)
-        if vi_ != front_index:
+        if not (nose_pref[vi_] if nose_pref is not None else vi_ == front_index):   # ön / alttan çekim tam ağırlık
             wgt = wgt * (1.0 - NOSE_SIDE_DAMP * nose_w)
+        if no_ear is not None and no_ear[vi_]:
+            wgt = wgt * (1.0 - ear_w)
         if seg is not None:
             # arka plan / kıyafet: maskeyi biraz büyütüp (kenar renk sızması) bu texel'leri at
             bad = np.isin(seg, (0, 4)).astype(np.uint8)
