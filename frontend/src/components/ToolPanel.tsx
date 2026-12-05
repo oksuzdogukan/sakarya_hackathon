@@ -1,8 +1,47 @@
+import { useMemo } from 'react'
 import { useStore } from '../store'
-import { TOOLS, isZero } from '../deform/tools'
+import { TOOLS, deform, isZero } from '../deform/tools'
+import { MEASURES, measure } from '../deform/measure'
 
-export const fmt = (v: number, unit: string) =>
-  `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(unit === '°' ? 1 : 1)} ${unit}`
+function MeasureTable() {
+  const model = useStore((s) => s.model)
+  const prep = useStore((s) => s.prep)
+  const values = useStore((s) => s.values)
+  const before = useMemo(() => (model ? measure(model.base, model.topo) : null), [model])
+  const after = useMemo(
+    () => (model && prep ? measure(deform(model.base, prep, values), model.topo) : null),
+    [model, prep, values],
+  )
+  if (!before || !after) return null
+  return (
+    <div className="measures">
+      <h3>Ölçümler</h3>
+      <table>
+        <thead>
+          <tr><th /><th>Öncesi</th><th>Sonrası</th><th>Fark</th></tr>
+        </thead>
+        <tbody>
+          {MEASURES.map((m) => {
+            const d = after[m.id] - before[m.id]
+            return (
+              <tr key={m.id} title={m.hint}>
+                <td><span className="swatch" style={{ background: m.color }} />{m.label}</td>
+                <td>{before[m.id].toFixed(1)}</td>
+                <td>{after[m.id].toFixed(1)}</td>
+                <td className={Math.abs(d) >= 0.05 ? 'changed' : ''}>{fmt(d, m.unit)}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export const fmt = (v: number, unit: string) => {
+  const r = Math.round(v * 10) / 10
+  return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(1)} ${unit}`
+}
 
 export default function ToolPanel() {
   const values = useStore((s) => s.values)
@@ -51,6 +90,7 @@ export default function ToolPanel() {
           )
         })}
       </div>
+      <MeasureTable />
       <div className="history">
         <button onClick={undo} disabled={!past.length} title="Geri al (Ctrl/⌘+Z)">↶ Geri al</button>
         <button onClick={redo} disabled={!future.length} title="İleri al (Ctrl/⌘+Shift+Z)">↷ İleri al</button>

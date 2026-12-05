@@ -1,15 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { OrbitControls } from '@react-three/drei'
+import { Line, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
 import { useStore } from '../store'
 import { deform, isZero } from '../deform/tools'
-import { writeFlamePositions } from '../model/loadModel'
-import { CAMERA_DISTANCE, CAMERA_FOV, VIEW_BY_ID } from '../views'
+import { measureSegments } from '../deform/measure'
+import { diffColors, diffGradientCss, DIFF_RANGE_MM } from '../deform/diffmap'
+import { flameNormals, writeFlamePositions } from '../model/loadModel'
+import type { NosePrep } from '../deform/weights'
+import { CAMERA_DISTANCE, CAMERA_FOV, VIEW_BY_ID, type ViewId } from '../views'
+import { capture } from '../capture'
 
-const LAYER_BEFORE = 1
-const LAYER_AFTER = 2
+export const LAYER_BEFORE = 1
+export const LAYER_AFTER = 2
 
 type Targets = { face: THREE.Vector3; nose: THREE.Vector3 }
 
@@ -18,48 +22,176 @@ type Targets = { face: THREE.Vector3; nose: THREE.Vector3 }
  * face: burun kökü ile subnasale arası, kafanın içinde (tüm yüz kadrajda).
  * nose: burun ucu ile kanatların ortası (alt görünüm için yakın çekim).
  */
+function computeTargets(prep: NosePrep | null): Targets {
+  if (!prep) return { face: new THREE.Vector3(0, -0.02, 0), nose: new THREE.Vector3(0, -0.015, 0.06) }
+  const { nasion, subnasale, pronasale, alar_l, alar_r } = prep.A
+  return {
+    face: new THREE.Vector3(prep.x0, (nasion[1] + subnasale[1]) / 2 - 0.015, nasion[2] - 0.06),
+    nose: new THREE.Vector3(
+      prep.x0,
+      (pronasale[1] + (alar_l[1] + alar_r[1]) / 2) / 2,
+      (pronasale[2] + (alar_l[2] + alar_r[2]) / 2) / 2,
+    ),
+  }
+}
+
 function useTargets(): Targets {
   const prep = useStore((s) => s.prep)
-  return useMemo(() => {
-    if (!prep) return { face: new THREE.Vector3(0, -0.02, 0), nose: new THREE.Vector3(0, -0.015, 0.06) }
-    const { nasion, subnasale, pronasale, alar_l, alar_r } = prep.A
-    return {
-      face: new THREE.Vector3(prep.x0, (nasion[1] + subnasale[1]) / 2 - 0.015, nasion[2] - 0.06),
-      nose: new THREE.Vector3(
-        prep.x0,
-        (pronasale[1] + (alar_l[1] + alar_r[1]) / 2) / 2,
-        (pronasale[2] + (alar_l[2] + alar_r[2]) / 2) / 2,
-      ),
+  return useMemo(() => computeTargets(prep), [prep])
+}
+
+/** Standart görünümün sabit kamera konumu (öncesi/sonrası/pafta hep aynı). */
+function placeCamera(cam: THREE.PerspectiveCamera, view: ViewId, targets: Targets) {
+  const v = VIEW_BY_ID[view]
+  const t = targets[v.focus]
+  cam.position.set(
+    t.x + v.dist * Math.cos(v.el) * Math.sin(v.az),
+    t.y + v.dist * Math.sin(v.el),
+    t.z + v.dist * Math.cos(v.el) * Math.cos(v.az),
+  )
+  cam.up.set(0, 1, 0)
+  cam.lookAt(t)
+  cam.updateMatrixWorld()
+}
+
+/**
+ * Pafta için: ana canvas'ın sol-alt köşesine tek bir görünümü çizip o bölgeyi bir 2D
+ * canvas'a kopyalar (renk uzayı ekrandakiyle birebir aynı kalır).
+ */
+function Capturer({ targets }: { targets: Targets }) {
+  const gl = useThree((s) => s.gl)
+  const scene = useThree((s) => s.scene)
+  const size = useThree((s) => s.size)
+  useEffect(() => {
+    capture.renderTile = (view, which, aspect) => {
+      const dpr = gl.getPixelRatio()
+      const hCss = Math.min(size.height, size.width / aspect)
+      const wCss = hCss * aspect
+      const cam = new THREE.PerspectiveCamera(CAMERA_FOV, aspect, 0.01, 10)
+      placeCamera(cam, view, targets)
+      cam.layers.set(which === 'before' ? LAYER_BEFORE : LAYER_AFTER)
+      const lights: [THREE.DirectionalLight, THREE.Vector3][] = []
+      scene.traverse((o) => {
+        if ((o as THREE.DirectionalLight).isDirectionalLight) {
+          const l = o as THREE.DirectionalLight
+          lights.push([l, l.position.clone()])
+          l.position.copy(cam.position).add(new THREE.Vector3(0, 0.15, 0))
+        }
+      })
+      gl.setScissorTest(true)
+      gl.setViewport(0, 0, wCss, hCss)
+      gl.setScissor(0, 0, wCss, hCss)
+      gl.render(scene, cam)
+      gl.setScissorTest(false)
+      for (const [l, p] of lights) l.position.copy(p)
+      const out = document.createElement('canvas')
+      out.width = Math.round(wCss * dpr)
+      out.height = Math.round(hCss * dpr)
+      const src = gl.domElement
+      out.getContext('2d')!.drawImage(src, 0, src.height - out.height, out.width, out.height, 0, 0, out.width, out.height)
+      return out
     }
-  }, [prep])
+    return () => { capture.renderTile = null }
+  }, [gl, scene, size, targets])
+  return null
 }
 
 function HeadPair() {
   const model = useStore((s) => s.model)!
   const prep = useStore((s) => s.prep)!
   const values = useStore((s) => s.values)
+  const showDiff = useStore((s) => s.showDiff)
+  const showMeasures = useStore((s) => s.showMeasures)
   const before = useRef<THREE.Mesh>(null)
   const after = useRef<THREE.Mesh>(null)
+  const overlay = useRef<THREE.Mesh>(null)
   const afterGeom = useMemo(() => model.geometry.clone(), [model])
-  const buf = useMemo(() => new Float32Array(model.base.length), [model])
+  // Fark haritası katmanı: "sonrası" ile AYNI pozisyon/indeks buffer'larını paylaşır,
+  // sadece kendi RGBA renklerini taşır; dokulu modelin üstüne yarı saydam çizilir.
+  const overlayGeom = useMemo(() => {
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', afterGeom.getAttribute('position'))
+    g.setIndex(afterGeom.getIndex())
+    const n = afterGeom.getAttribute('position').count
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 4), 4))
+    return g
+  }, [afterGeom])
+  const baseNormals = useMemo(() => flameNormals(model.base, model.flameFaces), [model])
+  const overlayMat = useMemo(
+    () => new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    }),
+    [],
+  )
+  // Render sırasında hesaplanır ki çocuk bileşenler (ölçüm çizgileri) güncel pozisyonu görsün.
+  const afterPos = useMemo(
+    () => deform(model.base, prep, values),
+    [model, prep, values],
+  )
 
   useLayoutEffect(() => {
     before.current?.layers.set(LAYER_BEFORE)
     after.current?.layers.set(LAYER_AFTER)
-  }, [model])
+    overlay.current?.layers.set(LAYER_AFTER)
+  })
 
   useEffect(() => {
-    deform(model.base, prep, values, buf)
-    writeFlamePositions(afterGeom, buf, model.flameFaces, model.glbToFlame)
-  }, [model, prep, values, afterGeom, buf])
+    writeFlamePositions(afterGeom, afterPos, model.flameFaces, model.glbToFlame)
+    if (showDiff) {
+      const col = overlayGeom.getAttribute('color') as THREE.BufferAttribute
+      diffColors(model.base, afterPos, baseNormals, model.glbToFlame, col.array as Float32Array)
+      col.needsUpdate = true
+      overlayGeom.computeBoundingSphere()
+    }
+  }, [model, afterPos, afterGeom, overlayGeom, showDiff, baseNormals])
 
-  useEffect(() => () => afterGeom.dispose(), [afterGeom])
+  useEffect(() => () => { afterGeom.dispose(); overlayGeom.dispose() }, [afterGeom, overlayGeom])
 
   return (
     <>
       <mesh ref={before} geometry={model.geometry} material={model.material} />
       <mesh ref={after} geometry={afterGeom} material={model.material} />
+      {showDiff && <mesh ref={overlay} geometry={overlayGeom} material={overlayMat} renderOrder={1} />}
+      {showMeasures && <MeasureLines pos={model.base} layer={LAYER_BEFORE} />}
+      {showMeasures && <MeasureLines pos={afterPos} layer={LAYER_AFTER} />}
     </>
+  )
+}
+
+/** Ölçüm çizgileri: modelin önünde (derinlik testi kapalı), ilgili katmanda. */
+function MeasureLines({ pos, layer }: { pos: Float32Array; layer: number }) {
+  const topo = useStore((s) => s.model)!.topo
+  const ref = useRef<THREE.Group>(null)
+  const segs = useMemo(() => measureSegments(pos, topo), [pos, topo])
+  const points = useMemo(() => segs.flatMap(([a, b]) => [a, b]), [segs])
+  const colors = useMemo(
+    () => segs.flatMap(([, , c]) => { const col = new THREE.Color(c); return [col, col] }),
+    [segs],
+  )
+  const dots = useMemo(() => {
+    const seen = new Map<string, [number, number, number]>()
+    for (const [a, b] of segs.slice(0, -1)) for (const p of [a, b]) seen.set(p.join(','), p)
+    return [...seen.values()]
+  }, [segs])
+
+  useLayoutEffect(() => {
+    ref.current?.traverse((o) => {
+      o.layers.set(layer)
+      o.renderOrder = 999
+    })
+  })
+
+  return (
+    <group ref={ref}>
+      <Line points={points} segments vertexColors={colors} lineWidth={3} depthTest={false} transparent />
+      {dots.map((p, i) => (
+        <mesh key={i} position={p}>
+          <sphereGeometry args={[0.0012, 12, 12]} />
+          <meshBasicMaterial color="#111827" depthTest={false} transparent />
+        </mesh>
+      ))}
+    </group>
   )
 }
 
@@ -187,6 +319,7 @@ function Overlay() {
   const curtain = useStore((s) => s.curtain)
   const setCurtain = useStore((s) => s.setCurtain)
   const values = useStore((s) => s.values)
+  const showDiff = useStore((s) => s.showDiff)
   const ref = useRef<HTMLDivElement>(null)
 
   const onDrag = (e: React.PointerEvent) => {
@@ -220,6 +353,17 @@ function Overlay() {
           </div>
         </>
       )}
+      {showDiff && (
+        <div className="legend">
+          <div className="legend-title">Fark haritası (sonrası)</div>
+          <div className="legend-bar" style={{ background: diffGradientCss() }} />
+          <div className="legend-scale">
+            <span>−{DIFF_RANGE_MM} mm<br /><small>içe / geriye</small></span>
+            <span>0<br /><small>değişim yok</small></span>
+            <span>+{DIFF_RANGE_MM} mm<br /><small>dışa / öne</small></span>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -240,6 +384,7 @@ export default function Viewer() {
         <OrbitControls makeDefault enablePan={false} minDistance={0.12} maxDistance={1.2} target={[t.x, t.y, t.z]} />
         <CameraRig targets={targets} />
         <CompareRenderer />
+        <Capturer targets={targets} />
       </Canvas>
       <Overlay />
     </div>
