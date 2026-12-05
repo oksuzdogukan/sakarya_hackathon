@@ -5,7 +5,12 @@
  *   POST /reconstruct  multipart: front,right45,left45 (+ right90,left90,video) → ReconstructResult
  * GLB, tools/flame_glb.write_glb ile yazılmalı (aynı FLAME topolojisi).
  */
-export const API_URL: string | undefined = (import.meta.env.VITE_API_URL as string | undefined) || undefined
+// Build (npm run build) FastAPI'den aynı adresten sunulur → API her zaman sayfanın kendi adresi;
+// .env'deki IP değişse de bozulmaz. Geliştirmede (npm run dev, :5173) VITE_API_URL kullanılır.
+const sameOrigin = /^https?:$/.test(window.location.protocol) ? window.location.origin : undefined
+export const API_URL: string | undefined = import.meta.env.PROD
+  ? sameOrigin
+  : (import.meta.env.VITE_API_URL as string | undefined) || undefined
 
 export type PoseId = 'front' | 'right45' | 'left45' | 'right90' | 'left90'
 
