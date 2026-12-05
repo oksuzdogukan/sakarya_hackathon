@@ -6,9 +6,11 @@ Ardından burun maskesine sınırda sönen vertex offset'leri + Laplacian düzg�
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 
 import cv2
+from scipy.spatial import cKDTree
 import numpy as np
 import torch
 
@@ -36,6 +38,10 @@ class FitResult:
     expr: np.ndarray
     lmk_err_px: list[float]      # görüntü başına ortalama reprojection hatası
     nose_offset_mm: float
+    # siluet aşaması: yüzü bulunamayan profil fotoğraflarının kameraları ve siluet hataları
+    extra_views: list = field(default_factory=list)      # [(View, R, t, K)]
+    sil_err: dict = field(default_factory=dict)          # görünüm adı → (öncesi, sonrası) medyan %
+    sil_targets: list = field(default_factory=list)      # [(SilTarget, R, t, K, verts_before)] debug
 
 
 def _K(view: View) -> np.ndarray:
@@ -206,7 +212,8 @@ def project_landmarks(verts: np.ndarray, R: np.ndarray, t: np.ndarray, K: np.nda
     return uv[0].cpu().numpy(), act[0].cpu().numpy()
 
 
-def fit(views: list[View], iters_rigid: int = 60, iters_shape: int = 300, iters_nose: int = 150) -> FitResult:
+def fit(views: list[View], iters_rigid: int = 60, iters_shape: int = 300, iters_nose: int = 150,
+        sil_views: list[View] | None = None, iters_sil: int = 120) -> FitResult:
     global _LAP
     dev = config.DEVICE
     flame = get_flame()
@@ -263,13 +270,17 @@ def fit(views: list[View], iters_rigid: int = 60, iters_shape: int = 300, iters_
     w_contour = torch.full_like(w_base, CONTOUR_WEIGHT)
     use_contour = False   # rijit aşamada kapalı: önce sabit eşlemeyle kaba poz
 
+    extra_off = {}   # siluet aşaması: ek (düzgün, simetrik) burun deformasyonu
+
     def mesh(with_delta: bool):
         pose = torch.zeros(1, 5, 3, device=dev)
         pose = torch.cat([pose[:, :2], jaw[:, None], pose[:, 3:]], 1)
         v = flame(shape=shape * shape_mask, expr=expr * expr_mask, pose=pose)[0]
         if with_delta:
-            off = torch.zeros_like(v).index_add(0, nose_t, delta * falloff[:, None])
-            v = v + off
+            off = delta * falloff[:, None]
+            if "fn" in extra_off:
+                off = off + extra_off["fn"]() * falloff[:, None]
+            v = v + torch.zeros_like(v).index_add(0, nose_t, off)
         return v
 
     def lmk_loss(v, per_view=False):
@@ -314,6 +325,16 @@ def fit(views: list[View], iters_rigid: int = 60, iters_shape: int = 300, iters_
         loss = lmk_loss(v) + 2e5 * (lap[nose_t] ** 2).sum(-1).mean() + 2e3 * (delta ** 2).sum(-1).mean()
         loss.backward(); opt.step()
 
+    # 4) profil siluetiyle burun inceltme (hata olursa 3. aşama sonucu kalır)
+    extra, sil_err, sil_dbg = [], {}, []
+    if sil_views and iters_sil > 0:
+        try:
+            extra, sil_err, sil_dbg = _silhouette_stage(
+                views, sil_views, mesh, delta, rot, trans, Ks, lmk_loss, lap0, nose_t, iters_sil,
+                shape=shape, extra_off=extra_off)
+        except Exception:   # noqa: BLE001 — sağlamlık: siluet aşaması isteğe bağlı
+            log.exception("siluet aşaması atlandı")
+
     with torch.no_grad():
         v = mesh(True)
         _, px = lmk_loss(v, per_view=True)
@@ -328,7 +349,231 @@ def fit(views: list[View], iters_rigid: int = 60, iters_shape: int = 300, iters_
         expr=expr.detach().cpu().numpy()[0],
         lmk_err_px=[float(x) for x in px.cpu().numpy()],
         nose_offset_mm=off_mm,
+        extra_views=extra, sil_err=sil_err, sil_targets=sil_dbg,
     )
+
+
+SIL_WEIGHT = 1.0
+SIL_TAU = 0.05        # siluet eşleşmesi kabul eşiği (profil yüksekliğinin oranı): saç / sakal / gözlük atılır
+SIL_TAU_FAR = float(os.environ.get("SIL_TAU_FAR", "0.15"))
+SIL_MAX_ERR = float(os.environ.get("SIL_MAX_ERR", "3.5"))     # rijit hizalamadan sonra medyan hata (% profil yüksekliği) bunu aşarsa görünüm atılır
+
+
+def _sil_loss(v, R, t, K, tg, sel, tau, nose_mask, use_nose=True):
+    """İki yönlü 2D chamfer (% profil yüksekliği, Charbonnier). Döner: kayıp, medyan hata.
+    use_nose=False: burun vertex'leri hariç (kamera hizalaması burundan bağımsız olsun)."""
+    dev = v.device
+    fi, bary = sel
+    fcs = get_flame().faces
+    is_nose = nose_mask[fcs[fi]].any(1)
+    if not use_nose:
+        fi, bary, is_nose = fi[~is_nose], bary[~is_nose], is_nose[~is_nose]
+        if len(fi) < 5:
+            return v.sum() * 0.0, float("inf")
+    tri = v[torch.as_tensor(fcs[fi], device=dev)]                       # (N,3,3)
+    P = (tri * torch.as_tensor(bary, device=dev)[:, :, None]).sum(1) @ R.T + t
+    uv = torch.stack([K[0, 0] * P[:, 0] / P[:, 2] + K[0, 2], K[1, 1] * P[:, 1] / P[:, 2] + K[1, 2]], -1)
+    uvn = uv.detach().cpu().numpy()
+    scale = max(float(np.ptp(uvn[:, 1])), 1.0) if use_nose else max(float(np.ptp(uvn[:, 1])), 1.0)
+    d, j = tg.tree.query(uvn)
+    tgt = torch.tensor(tg.pts[j], device=dev)
+    e = (uv - tgt).norm(dim=-1) / scale * 100.0
+    # burun dışı profil (alın altı, dudak, çene) ölçek ve eğimi kilitler: daha geniş eşik
+    tau_pt = np.where(is_nose, tau, max(tau, SIL_TAU_FAR))
+    w = torch.tensor(d < tau_pt * scale, device=dev, dtype=torch.float32)
+    loss = (torch.sqrt(e ** 2 + 0.01) * w).sum() / w.sum().clamp(min=1)
+    med = float(np.median(d) / scale * 100.0)
+    if not use_nose:
+        return loss, med
+    # ters yön: burun penceresindeki fotoğraf sınırı → en yakın mesh siluet vertex'i (burun kısa kalmasın)
+    nm = is_nose
+    if nm.sum() >= 3:
+        un = uvn[nm]
+        lo, hi = un.min(0), un.max(0)
+        pad = 0.3 * (hi - lo).max()
+        q = tg.pts[np.all((tg.pts >= lo - pad) & (tg.pts <= hi + pad), axis=1)]
+        if len(q) >= 3:
+            d2, j2 = cKDTree(uvn).query(q)
+            ok = d2 < tau * scale
+            if ok.sum() >= 3:
+                e2 = (uv[torch.tensor(j2[ok], device=dev)] - torch.tensor(q[ok], device=dev)).norm(dim=-1)
+                e2 = e2 / scale * 100.0
+                loss = loss + torch.sqrt(e2 ** 2 + 0.01).mean()
+    return loss, med
+
+
+SIL_YAW_PRIOR = 200.0  # yüzü bulunamayan profilde baş dönüşünü ±90°'de tutan önsel (rad² başına)
+SIL_TILT_PRIOR = 100.0 # eğim/yatma: aynı taraftaki 45° görünümünkine yakın (3° ≈ 0.27 kayıp)
+SIL_SYM = 5e5          # siluet aşamasındaki burun değişikliği sol-sağ simetrik olsun
+
+
+SIL_RBF_SIGMA = 0.008   # ek burun deformasyonunun yayılımı (m)
+SIL_RBF_N = 24
+
+
+def _nose_rbf(nose_np, v_tmpl, dev):
+    """Burun vertex'leri için Gauss RBF tabanı (kontrol noktaları: en uzak nokta örneklemesi)."""
+    P = v_tmpl[nose_np]
+    ctrl = [int(np.argmax(P[:, 2]))]
+    d = np.linalg.norm(P - P[ctrl[0]], axis=1)
+    for _ in range(SIL_RBF_N - 1):
+        ctrl.append(int(np.argmax(d))); d = np.minimum(d, np.linalg.norm(P - P[ctrl[-1]], axis=1))
+    D = np.linalg.norm(P[:, None] - P[ctrl][None], axis=-1)
+    G = np.exp(-0.5 * (D / SIL_RBF_SIGMA) ** 2)
+    return torch.tensor(G, device=dev, dtype=torch.float32)
+
+
+def _silhouette_stage(views, sil_views, mesh, delta, rot, trans, Ks, lmk_loss, lap0, nose_t, iters,
+                      shape=None, extra_off=None):
+    from .silhouette import head_attitude, init_profile_camera, make_target, silhouette_points
+    from .topology import get_topology
+
+    dev = delta.device
+    nose_np = nose_t.cpu().numpy()
+    nose_mask = np.zeros(lap0.shape[0], bool); nose_mask[nose_np] = True
+    mirror = np.asarray(get_topology()["mirror_map"])
+    # delta satırları nose sırasında; ayna vertex'in delta satırı (burun dışına düşen ayna yoksa kendisi)
+    row_of = {int(vid): k for k, vid in enumerate(nose_np)}
+    mrow = torch.tensor([row_of.get(int(mirror[vid]), k) for k, vid in enumerate(nose_np)], device=dev)
+    flipx = torch.tensor([-1.0, 1.0, 1.0], device=dev)
+    delta3 = delta.detach().clone()
+
+    with torch.no_grad():
+        v0 = mesh(True)
+    v0n = v0.cpu().numpy().astype(np.float64)
+    R_l = batch_rodrigues(rot).detach().cpu().numpy().astype(np.float64)
+    t_l = trans.detach().cpu().numpy().astype(np.float64)
+
+    tgs = []   # (target, lmk index | None, ext index | None)
+    ext_base, ext_t0, ext_K = [], [], []
+    for sv in sil_views:
+        tg = make_target(sv)
+        if tg is None:
+            log.info("siluet: %s için sınır bulunamadı", sv.name)
+            continue
+        idx = next((i for i, v in enumerate(views) if v is sv), None)
+        if idx is None:
+            Kx = _K(sv)
+            # aynı taraftaki en dönük landmark'lı görünümün eğim/yatması
+            side = [(abs(y), E) for y, E in (head_attitude(R_l[0], R_l[j]) for j in range(1, len(views)))
+                    if np.sign(y) == tg.nose_dir and abs(y) > 15]
+            E = max(side, key=lambda x: x[0])[1] if side else None
+            R0, t0 = init_profile_camera(tg, v0n, R_l[0], t_l[0], Ks[0], views[0], Kx, E)
+            tgs.append((tg, None, len(ext_base)))
+            ext_base.append(R0); ext_t0.append(t0); ext_K.append(Kx)
+        else:
+            tgs.append((tg, idx, None))
+    if not tgs:
+        return [], {}, []
+    n_ext = len(ext_base)
+    Rb = torch.tensor(np.array(ext_base).reshape(-1, 3, 3), device=dev, dtype=torch.float32)
+    w_x = torch.zeros(n_ext, 3, device=dev, requires_grad=True)      # baş koordinatında küçük dönüş
+    trans_x = torch.tensor(np.array(ext_t0).reshape(-1, 3), device=dev, dtype=torch.float32, requires_grad=True)
+    Kt = [torch.tensor(Ks[i] if i is not None else ext_K[e], device=dev, dtype=torch.float32) for _, i, e in tgs]
+
+    def cam(k):
+        _, i, e = tgs[k]
+        if i is not None:
+            return batch_rodrigues(rot[i:i + 1])[0], trans[i]
+        return Rb[e] @ batch_rodrigues(w_x[e:e + 1])[0], trans_x[e]
+
+    def select(v):
+        out = []
+        vn = v.detach().cpu().numpy().astype(np.float64)
+        for k, (tg, _, _) in enumerate(tgs):
+            R, t = cam(k)
+            out.append(silhouette_points(vn, R.detach().cpu().numpy().astype(np.float64),
+                                           t.detach().cpu().numpy().astype(np.float64),
+                                           Kt[k].cpu().numpy().astype(np.float64), tg.view.hw))
+        return out
+
+    # a) ek kameraların rijit hizalaması: mesh sabit, burun hariç profil (alın, dudak, çene), eşik gevşekten sıkıya
+    if n_ext:
+        opt = torch.optim.Adam([{"params": [w_x], "lr": 0.01}, {"params": [trans_x], "lr": 0.003}])
+        n_rig = 80
+        for it in range(n_rig):
+            if it % 5 == 0:
+                ids = select(v0)
+            tau = 0.25 + (SIL_TAU - 0.25) * min(1.0, it / (0.7 * n_rig))
+            opt.zero_grad()
+            loss = SIL_YAW_PRIOR * (w_x[:, 1] ** 2).sum() + SIL_TILT_PRIOR * (w_x[:, [0, 2]] ** 2).sum()
+            for k, (tg, i, e) in enumerate(tgs):
+                if i is None and len(ids[k][0]) >= 10:
+                    R, t = cam(k)
+                    l, _ = _sil_loss(v0, R, t, Kt[k], tg, ids[k], tau, nose_mask)
+                    loss = loss + l
+            loss.backward(); opt.step()
+
+    # kalite kapısı: hizalanamayan görünümleri at
+    ids = select(v0)
+    keep, err0 = [], {}
+    with torch.no_grad():
+        for k, (tg, i, e) in enumerate(tgs):
+            if len(ids[k][0]) < 10:
+                log.info("siluet: %s mesh siluet noktası az (%d)", tg.view.name, len(ids[k][0])); continue
+            R, t = cam(k)
+            _, med = _sil_loss(v0, R, t, Kt[k], tg, ids[k], SIL_TAU, nose_mask)
+            err0[tg.view.name] = med
+            if med > SIL_MAX_ERR:
+                log.info("siluet: %s hizalanamadı (medyan %.2f%%), kullanılmıyor", tg.view.name, med); continue
+            keep.append(k)
+    if not keep:
+        return [], {n: (round(e, 3), None) for n, e in err0.items()}, []
+    cams_before = {k: tuple(x.detach().cpu().numpy().astype(np.float64) for x in cam(k)) for k in keep}
+
+    # b) ortak: FLAME şekli + düzgün simetrik burun deformasyonu (RBF) + landmark kameraları; ek kameralar sabit.
+    # Vertex başına serbest offset burada sivri çıkıntı üretiyordu → düşük boyutlu, düzgün parametreler.
+    with torch.no_grad():
+        v_tmpl = get_flame()()[0].cpu().numpy()
+    G = _nose_rbf(nose_np, v_tmpl, dev)
+    coef = torch.zeros(G.shape[1], 3, device=dev, requires_grad=True)
+
+    def rbf_off():
+        o = G @ coef
+        return 0.5 * (o + o[mrow] * flipx)          # tam simetrik
+
+    extra_off["fn"] = rbf_off
+    params = [{"params": [coef], "lr": 3e-4}, {"params": [rot], "lr": 5e-4}, {"params": [trans], "lr": 2e-4},
+              {"params": [w_x], "lr": 2e-3}, {"params": [trans_x], "lr": 5e-4}]
+    if shape is not None:
+        params.append({"params": [shape], "lr": 0.01})
+    delta.requires_grad_(False)
+    opt = torch.optim.Adam(params)
+    for it in range(iters):
+        if it % 5 == 0:
+            ids = select(mesh(True))
+        opt.zero_grad()
+        v = mesh(True)
+        off = v - mesh(False)
+        lap = torch.sparse.mm(_LAP, off)
+        loss = lmk_loss(v) + 2e5 * (lap[nose_t] ** 2).sum(-1).mean() + 2e3 * (rbf_off() ** 2).sum(-1).mean() \
+            + SIL_YAW_PRIOR * (w_x[:, 1] ** 2).sum() + SIL_TILT_PRIOR * (w_x[:, [0, 2]] ** 2).sum()
+        if shape is not None:
+            loss = loss + 2e-3 * (shape ** 2).sum()
+        for k in keep:
+            if len(ids[k][0]) >= 10:
+                R, t = cam(k)
+                l, _ = _sil_loss(v, R, t, Kt[k], tgs[k][0], ids[k], SIL_TAU, nose_mask)
+                loss = loss + SIL_WEIGHT * l
+        loss.backward(); opt.step()
+
+    delta.requires_grad_(True)
+    with torch.no_grad():
+        v = mesh(True)
+        ids = select(v)
+        sil_err, dbg, extra = {}, [], []
+        for k in keep:
+            tg, i, _ = tgs[k]
+            R, t = cam(k)
+            _, med = _sil_loss(v, R, t, Kt[k], tg, ids[k], SIL_TAU, nose_mask)
+            sil_err[tg.view.name] = (round(err0[tg.view.name], 3), round(med, 3))
+            Rn, tn = R.cpu().numpy().astype(np.float64), t.cpu().numpy().astype(np.float64)
+            Kn = Kt[k].cpu().numpy().astype(np.float64)
+            dbg.append((tg, Rn, tn, Kn, v0n, cams_before[k]))
+            if i is None:
+                extra.append((tg.view, Rn, tn, Kn))
+    log.info("siluet: %s", sil_err)
+    return extra, sil_err, dbg
 
 
 def metric_scale(views: list[View], verts: np.ndarray) -> tuple[float, str | None]:
