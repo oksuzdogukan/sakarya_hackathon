@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 
 export type AnchorName =
-  | 'nasion' | 'rhinion' | 'pronasale' | 'columella' | 'subnasale'
+  | 'glabella' | 'labrale_sup' | 'nasion' | 'rhinion' | 'pronasale' | 'columella' | 'subnasale'
   | 'alar_l' | 'alar_r' | 'alar_crease_l' | 'alar_crease_r'
 
 /** Kişiden bağımsız FLAME topoloji verisi (tools/export_template.py üretir). */
@@ -90,15 +90,9 @@ export async function loadModel(
   return { ...opts, geometry, material, base, flameFaces, glbToFlame: g2f, topo, glbBytes }
 }
 
-/** FLAME pozisyonlarından GLB geometrisinin pozisyon + normal buffer'larını günceller. */
-export function writeFlamePositions(
-  geom: THREE.BufferGeometry,
-  flamePos: Float32Array,
-  flameFaces: Uint32Array,
-  g2f: Uint32Array,
-) {
-  const n = flamePos.length / 3
-  const normals = new Float32Array(n * 3)
+/** FLAME topolojisinde (dikişsiz) birim vertex normalleri. */
+export function flameNormals(flamePos: Float32Array, flameFaces: Uint32Array): Float32Array {
+  const normals = new Float32Array(flamePos.length)
   for (let i = 0; i < flameFaces.length; i += 3) {
     const a = flameFaces[i] * 3, b = flameFaces[i + 1] * 3, c = flameFaces[i + 2] * 3
     const e1x = flamePos[b] - flamePos[a], e1y = flamePos[b + 1] - flamePos[a + 1], e1z = flamePos[b + 2] - flamePos[a + 2]
@@ -108,14 +102,27 @@ export function writeFlamePositions(
       normals[v] += nx; normals[v + 1] += ny; normals[v + 2] += nz
     }
   }
+  for (let i = 0; i < normals.length; i += 3) {
+    const l = Math.hypot(normals[i], normals[i + 1], normals[i + 2]) || 1
+    normals[i] /= l; normals[i + 1] /= l; normals[i + 2] /= l
+  }
+  return normals
+}
+
+/** FLAME pozisyonlarından GLB geometrisinin pozisyon + normal buffer'larını günceller. */
+export function writeFlamePositions(
+  geom: THREE.BufferGeometry,
+  flamePos: Float32Array,
+  flameFaces: Uint32Array,
+  g2f: Uint32Array,
+) {
+  const normals = flameNormals(flamePos, flameFaces)
   const pos = geom.getAttribute('position') as THREE.BufferAttribute
   const nor = geom.getAttribute('normal') as THREE.BufferAttribute
   for (let i = 0; i < pos.count; i++) {
     const f = g2f[i] * 3
     pos.setXYZ(i, flamePos[f], flamePos[f + 1], flamePos[f + 2])
-    const nx = normals[f], ny = normals[f + 1], nz = normals[f + 2]
-    const l = Math.hypot(nx, ny, nz) || 1
-    nor.setXYZ(i, nx / l, ny / l, nz / l)
+    nor.setXYZ(i, normals[f], normals[f + 1], normals[f + 2])
   }
   pos.needsUpdate = true
   nor.needsUpdate = true

@@ -3,6 +3,7 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { useStore } from '../store'
 import { TOOLS, deform } from '../deform/tools'
 import { writeFlamePositions } from '../model/loadModel'
+import { buildPafta } from '../pafta'
 
 function download(data: BlobPart, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([data], { type }))
@@ -47,11 +48,41 @@ export default function ExportMenu() {
   const exportJson = () =>
     download(JSON.stringify(changesJson(), null, 2), `degisiklikler_${model.id}_${stamp()}.json`, 'application/json')
 
+  const paftaPng = () => {
+    const cv = buildPafta()
+    cv.toBlob((b) => b && download(b, `pafta_${model.id}_${stamp()}.png`, 'image/png'), 'image/png')
+  }
+
+  /** PDF: paftayı yeni pencerede açıp tarayıcının "PDF olarak kaydet" yazdırma diyaloğunu kullanır. */
+  const paftaPdf = () => {
+    const url = buildPafta().toDataURL('image/png')
+    const w = window.open('', '_blank')
+    if (!w) return alert('Açılır pencere engellendi. Lütfen bu site için açılır pencerelere izin verin.')
+    w.document.write(
+      `<title>Pafta ${model.id}</title><style>@page{size:A4 landscape;margin:8mm}html,body{margin:0}img{width:100%}</style>` +
+        `<img src="${url}" onload="setTimeout(()=>print(),100)">`,
+    )
+    w.document.close()
+  }
+
+  const close = (fn: () => void) => (e: React.MouseEvent) => {
+    ;(e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
+    fn()
+  }
+
   return (
     <div className="export">
-      <button onClick={exportOriginal} title="Düzenlenmemiş model, dokusuyla birlikte">Orijinal model (GLB)</button>
-      <button onClick={exportJson}>Değişiklikler (JSON)</button>
-      <button onClick={exportEdited}>Düzenlenmiş model (GLB)</button>
+      <button onClick={paftaPng} title="6 görünümün öncesi/sonrası tek sayfada">Pafta (PNG)</button>
+      <details className="dropdown">
+        <summary>Dışa aktar ▾</summary>
+        <div className="dropdown-menu">
+          <button onClick={close(exportOriginal)}>Orijinal model (GLB, dokulu)</button>
+          <button onClick={close(exportJson)}>Değişiklik listesi (JSON)</button>
+          <button onClick={close(exportEdited)}>Düzenlenmiş model (GLB)</button>
+          <button onClick={close(paftaPng)}>Pafta (PNG)</button>
+          <button onClick={close(paftaPdf)}>Pafta (PDF / yazdır)</button>
+        </div>
+      </details>
     </div>
   )
 }

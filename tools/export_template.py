@@ -31,6 +31,8 @@ DEBUG_DIR = os.environ.get("DEBUG_DIR", os.path.join(ROOT, "debug"))
 # FLAME 2023 Open template üzerinde elle doğrulanmış burun anchor'ları (vertex id).
 # _l = kişinin solu (+x), _r = kişinin sağı (-x).
 ANCHORS = {
+    "glabella": 3540,      # alın, kaşlar arası (alın–burun açısı için)
+    "labrale_sup": 3543,   # üst dudağın en önü (burun–dudak açısı için)
     "nasion": 3555,        # burun kökü, gözler arası
     "rhinion": 3521,       # sırtın orta noktası (kemer tepesi civarı)
     "pronasale": 3564,     # burun ucu (en önde)
@@ -72,6 +74,85 @@ def ring_falloff(f: np.ndarray, core: np.ndarray, n_vert: int, rings: int):
     t = np.array([dist[i] for i in ids], dtype=np.float64) / (rings + 1)
     w = 1.0 - (3 * t**2 - 2 * t**3)
     return ids, w
+
+
+def demo_texture(v, f, vt, ft, masks, size=1024, seed=0) -> bytes:
+    """Şablon kafa için SAHTE ten dokusu (yalnız geliştirme/demo).
+
+    Vertex renkleri (ten, dudak, kaş, göz, saç) FLAME UV'sine barisentrik
+    enterpolasyonla çizilir. Gerçek dokular backend'de fotoğraflardan üretilir.
+    Çıktı OBJ konvansiyonunda (satır 0 = v=1), write_glb ile uyumlu.
+    """
+    import io
+    from PIL import Image, ImageFilter
+
+    rng = np.random.default_rng(seed)
+    skin = np.array([214, 168, 142], dtype=np.float64)
+    col = np.tile(skin, (len(v), 1))
+
+    def blend(ids_or_mask, color, w=1.0):
+        w = np.broadcast_to(np.asarray(w, dtype=np.float64), (len(v),)) if np.ndim(w) else w
+        if isinstance(ids_or_mask, np.ndarray) and ids_or_mask.dtype == bool:
+            m = ids_or_mask.astype(np.float64) * w
+        else:
+            m = np.zeros(len(v)); m[np.asarray(ids_or_mask)] = 1.0; m = m * w
+        col[:] = col * (1 - m[:, None]) + np.asarray(color, dtype=np.float64) * m[:, None]
+
+    # Saç (kafa üstü) ve hafif yanak kızarıklığı
+    blend(masks["scalp"], [74, 56, 44], 0.92)
+    for s in (1, -1):
+        cheek = np.exp(-(((v[:, 0] - s * 0.045) ** 2 + (v[:, 1] + 0.01) ** 2) / (2 * 0.015 ** 2))) * (v[:, 2] > 0)
+        blend(np.ones(len(v), bool), [205, 135, 125], 0.35 * cheek)
+    # Dudaklar
+    blend(masks["lips"], [176, 98, 96], 0.9)
+    # Gözler: sklera, iris, göz bebeği
+    for key in ("left_eyeball", "right_eyeball"):
+        ids = np.asarray(masks[key])
+        c = v[ids].mean(0)
+        d = v[ids] - c
+        cosz = d[:, 2] / (np.linalg.norm(d, axis=1) + 1e-9)
+        ec = np.tile([236, 232, 226], (len(ids), 1)).astype(np.float64)
+        ec[cosz > 0.90] = [92, 62, 40]
+        ec[cosz > 0.975] = [18, 14, 12]
+        col[ids] = ec
+        # Kaş: göz merkezinin üstünde kavisli bant
+        dx = v[:, 0] - c[0]
+        browy = c[1] + 0.013 - 18 * dx ** 2
+        dist = np.abs(v[:, 1] - browy)
+        w = np.clip(1 - dist / 0.0035, 0, 1) * np.clip(1 - np.abs(dx) / 0.022, 0, 1) * (v[:, 2] > 0.02)
+        blend(np.ones(len(v), bool), [62, 44, 34], np.clip(w * 1.6, 0, 1))
+
+    # UV'ye barisentrik rasterleştirme
+    S = size
+    img = np.tile(skin, (S, S, 1)).astype(np.float64)
+    uv = np.stack([vt[:, 0] * (S - 1), (1 - vt[:, 1]) * (S - 1)], axis=1)
+    for tri_v, tri_t in zip(f, ft):
+        p = uv[tri_t]
+        x0, y0 = np.floor(p.min(0)).astype(int)
+        x1, y1 = np.ceil(p.max(0)).astype(int)
+        xs, ys = np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1))
+        P = np.stack([xs.ravel() + 0.5, ys.ravel() + 0.5], 1)
+        a, b, c3 = p
+        den = (b[1] - c3[1]) * (a[0] - c3[0]) + (c3[0] - b[0]) * (a[1] - c3[1])
+        if abs(den) < 1e-12:
+            continue
+        l1 = ((b[1] - c3[1]) * (P[:, 0] - c3[0]) + (c3[0] - b[0]) * (P[:, 1] - c3[1])) / den
+        l2 = ((c3[1] - a[1]) * (P[:, 0] - c3[0]) + (a[0] - c3[0]) * (P[:, 1] - c3[1])) / den
+        l3 = 1 - l1 - l2
+        inside = (l1 >= -0.02) & (l2 >= -0.02) & (l3 >= -0.02)
+        if not inside.any():
+            continue
+        L = np.stack([l1, l2, l3], 1)[inside]
+        rgb = L @ col[tri_v]
+        px = np.clip(xs.ravel()[inside], 0, S - 1)
+        py = np.clip(ys.ravel()[inside], 0, S - 1)
+        img[py, px] = rgb
+
+    img += rng.normal(0, 3.0, img.shape)  # hafif ten dokusu gürültüsü
+    im = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.2))
+    buf = io.BytesIO()
+    im.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
 
 
 def debug_images(v, f, nose_ids, out_dir):
@@ -117,7 +198,12 @@ def main():
     os.makedirs(os.path.dirname(OUT_GLB), exist_ok=True)
     os.makedirs(os.path.dirname(OUT_TOPO), exist_ok=True)
 
-    info = write_glb(OUT_GLB, v, f, vt, ft, texture_png=None)
+    tex = demo_texture(v, f, vt, ft, masks)
+    if DEBUG_DIR:
+        os.makedirs(DEBUG_DIR, exist_ok=True)
+        with open(os.path.join(DEBUG_DIR, "demo_texture.png"), "wb") as fh:
+            fh.write(tex)
+    info = write_glb(OUT_GLB, v, f, vt, ft, texture_png=tex)
     g2f, _, _ = split_seams(f, ft)
     assert info["glb_to_flame"] == g2f.tolist()
 
