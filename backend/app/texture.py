@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 
 import cv2
@@ -17,9 +18,12 @@ from . import config
 from .flame import get_flame, get_masks, get_uv
 from .render import raycast
 
+log = logging.getLogger(__name__)
+
 NOSE_FALLOFF = 0.012     # burun maskesinden bu mesafede (m) ön-görüntü önceliği sıfıra iner
 NOSE_SIDE_DAMP = 0.95    # burunda yan görüntülerin ağırlığı bu oranda kısılır
 EAR_FALLOFF = 0.01       # profil görüntülerinin kulaktan dışlanma geçişi (m)
+EYE_FALLOFF = 0.008      # göz bölgesinden bu mesafede (m) "yalnız ön fotoğraf" kuralı sıfıra iner
 
 
 @lru_cache(maxsize=2)
@@ -118,7 +122,8 @@ def _match_color(src: np.ndarray, ref: np.ndarray, overlap: np.ndarray) -> np.nd
 
 def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size: int | None = None,
                   front_index: int = 0, debug_prefix=None, segs: list | None = None,
-                  nose_pref: list | None = None, no_ear: list | None = None) -> np.ndarray:
+                  nose_pref: list | None = None, no_ear: list | None = None,
+                  names: list | None = None) -> np.ndarray:
     """images: RGB uint8, kameralar FLAME→OpenCV (X_cam = R X + t). segs: ops. sınıf maskeleri
     (arka plan / kıyafet piksellerinden renk alınmaz). Döner: (size,size,3) uint8."""
     size = size or config.TEXTURE_SIZE
@@ -145,6 +150,12 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
     de, _ = cKDTree(verts[ear]).query(verts)
     ear_v = np.clip(1.0 - de / EAR_FALLOFF, 0.0, 1.0)
     ear_w = (ear_v[tri] * bary).sum(1)
+    # göz (göz kapağı, göz küresi): yan / alttan çekimde kişi kameraya baktığı için göz bebeği göz küresinde
+    # kayar; bu görüntüler karışınca şaşı, bulanık göz oluşuyordu → göz bölgesi yalnız ön fotoğraftan.
+    eye = np.concatenate([m["left_eye_region"], m["right_eye_region"], m["left_eyeball"], m["right_eyeball"]])
+    dy, _ = cKDTree(verts[eye]).query(verts)
+    eye_v = np.clip(1.0 - dy / EYE_FALLOFF, 0.0, 1.0)
+    eye_w = (eye_v[tri] * bary).sum(1)
     cols, wts = [], []
     segs = segs or [None] * len(images)
     for vi_, (img, R, t, K, seg) in enumerate(zip(images, Rs, ts, Ks, segs)):
@@ -172,6 +183,8 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
             wgt = wgt * (1.0 - NOSE_SIDE_DAMP * nose_w)
         if no_ear is not None and no_ear[vi_]:
             wgt = wgt * (1.0 - ear_w)
+        if vi_ != front_index:
+            wgt = wgt * (1.0 - eye_w)
         if seg is not None:
             # arka plan / kıyafet: maskeyi biraz büyütüp (kenar renk sızması) bu texel'leri at
             bad = np.isin(seg, (0, 4)).astype(np.uint8)
@@ -216,6 +229,37 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
     tex = np.where(covered[..., None], tex, filled)
     # UV adaları arasında kenar taşması (bilinear örnekleme dikiş yapmasın)
     tex = np.clip(tex, 0, 255).astype(np.uint8)
+    _log_sources(best, total, ty, tx, (eye_w, ear_w, nose_w), names or [str(i) for i in range(len(lw))],
+                 debug_prefix)
     if debug_prefix is not None:
         cv2.imwrite(f"{debug_prefix}_texture_coverage.png", (np.clip(total, 0, 1) * 255).astype(np.uint8))
     return tex
+
+
+SOURCE_COLORS = [(255, 255, 255), (230, 60, 60), (60, 120, 240), (240, 200, 40), (60, 200, 90), (200, 80, 220),
+                 (40, 210, 210)]   # RGB; görüntü sırası: front, right45, left45, right90, left90, bottom
+
+
+def _log_sources(best, total, ty, tx, region_ws, names, debug_prefix):
+    """Doğrulama: göz / kulak / burun texel'lerinin rengi hangi fotoğraftan geldi (log + renkli UV haritası)."""
+    src = best[ty, tx]
+    cov = total[ty, tx] > 1e-3
+    out = {}
+    for reg, rw in zip(("göz", "kulak", "burun"), region_ws):
+        sel = (rw > 0.5) & cov
+        if sel.sum() == 0:
+            continue
+        cnt = np.bincount(src[sel], minlength=len(names))
+        out[reg] = {names[i]: f"%{100 * c / sel.sum():.0f}" for i, c in enumerate(cnt) if c}
+    log.info("doku kaynağı: %s", out)
+    if debug_prefix is not None:
+        size = total.shape[0]
+        img = np.zeros((size, size, 3), np.uint8)
+        for i in range(len(names)):
+            sel = (best == i) & (total > 1e-3)
+            img[sel] = SOURCE_COLORS[i % len(SOURCE_COLORS)]
+        y = 40
+        for i, n in enumerate(names):
+            cv2.putText(img, n, (20, y), cv2.FONT_HERSHEY_SIMPLEX, 1.2, SOURCE_COLORS[i % len(SOURCE_COLORS)], 3)
+            y += 45
+        cv2.imwrite(f"{debug_prefix}_texture_source.png", cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
