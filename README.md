@@ -100,7 +100,7 @@ Poz kuralı: `right45` = kişinin **sağ yanağı** kameraya dönük (kişi baş
 |---|---|
 | `components/UploadScreen.tsx`, `photoCheck.ts` | Etiketli yükleme alanları ve örnek poz çizimleri, anlık foto kontrolü + `/check` uyarıları, ilerleme ve geçen süre |
 | `components/Viewer.tsx`, `views.ts` | Dokulu 3D model; döndürme / yakınlaştırma, 6 sabit kameralı standart görünüm, yan yana ve perde karşılaştırma |
-| `deform/weights.ts`, `deform/tools.ts` | Burun bölgesi ağırlıkları (kenara doğru yumuşak azalma) ve 6 temel araç; değerler mm / derece, genişlik araçları orta çizgiye göre simetrik |
+| `deform/weights.ts`, `deform/tools.ts` | Burun bölgesi ağırlıkları (kenara doğru yumuşak azalma), 6 temel araç ve 3 ek araç (burun kökü, burun uzunluğu, kanat açıklığı); değerler mm / derece, genişlik araçları orta çizgiye göre simetrik |
 | `components/ToolPanel.tsx`, `store.ts` | Araç kaydırıcıları, araç seçilince referans görünüme geçiş, geri al / ileri al / sıfırla |
 | `deform/measure.ts`, `deform/diffmap.ts` | Ölçüm çizgileri (alın–burun, burun–dudak açısı, uç çıkıklığı, burun uzunluğu, kanat genişliği) ve mm fark haritası |
 | `pafta.ts`, `components/ExportMenu.tsx` | 6 görünüm öncesi/sonrası pafta (PNG / PDF); orijinal dokulu GLB, düzenlenmiş GLB ve değişiklik JSON'u |
