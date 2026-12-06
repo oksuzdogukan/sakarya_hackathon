@@ -4,6 +4,7 @@ import { loadModel } from '../model/loadModel'
 import { useStore } from '../store'
 import { isHeic, localPhotoCheck } from '../photoCheck'
 import PoseIcon from './PoseIcon'
+import SavedModels from './SavedModels'
 import type { ViewId } from '../views'
 
 type SlotId = PoseId | 'video'
@@ -278,6 +279,7 @@ export default function UploadScreen() {
         )}
         {error && <p className="error">⚠ {error}</p>}
       </div>
+      <SavedModels enabled={!!backendOk && !busy} />
       <DevSetHint />
     </div>
   )

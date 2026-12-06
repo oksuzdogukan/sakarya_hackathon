@@ -6,6 +6,15 @@
 | GET | `/health` | — | 200 |
 | POST | `/check` | multipart: `photo`, `pose` (`front` \| `right45` \| `left45` \| `right90` \| `left90` \| `bottom`) | `{ok, warnings: [str], yaw_deg}` |
 | POST | `/reconstruct` | multipart: `front`, `right45`, `left45` (zorunlu); `right90`, `left90`, `bottom`, `video` (opsiyonel) | `{id, glb_url, meta}` |
+| GET | `/models` | — | `[SavedModel]` (yeniden eskiye) |
+| GET | `/models/{id}` | — | `SavedModel` + `meta` |
+| PATCH | `/models/{id}` | JSON `{name?, edits?: {araç: değer}}` | `SavedModel` |
+| DELETE | `/models/{id}` | — | `{ok: true}` |
+
+- **Kayıtlı modeller:** her `/reconstruct` çıktısı `backend/outputs/<id>/` altında kalır (`model.glb`, `meta.json`,
+  `thumb.jpg` = ön fotoğraftan yüz kırpması, `saved.json` = ad + burun ayarları). Hepsi yalnız bu bilgisayarda; gitignore'da.
+  `SavedModel = {id, name, created_at, glb_url, thumb_url | null, edits, warnings}`.
+  Frontend editörde ayarları (commit edilen değerler) ve adı otomatik PATCH'ler.
 
 - `bottom` (alttan çekim): baş geriye eğik (yaklaşık 30–45° yukarı), sağa-sola dönük değil (yaw ≈ 0°);
   burun delikleri ve burun ucu alttan görünür. Burun tabanı / delik şekli ve alt görünüm dokusu için.
@@ -13,6 +22,9 @@
 
 - `glb_url` backend'e göre göreli olabilir (`/outputs/<id>/head.glb`); frontend `VITE_API_URL` ile birleştirir.
 - `meta`: `{units: "m", timings: {adım: saniye}, warnings: [str]}` — anchor vb. GÖNDERMEYE GEREK YOK.
+- `video` (opsiyonel): şekle girmez; videodan farklı açılardan 2–4 kare seçilip dokuya ek kaynak olarak eklenir.
+  `meta.video_frames = [{name, yaw_deg, fit_error_px}]` (video yoksa ya da kullanılamadıysa `[]`), süre
+  `meta.timings.video` / `video_pose`. Video okunamazsa model yine fotoğraflarla çıkar, `warnings`'e Türkçe not düşülür.
 - Hata durumunda HTTP 4xx/5xx + `{"detail": "Türkçe, teknik olmayan açıklama"}` (frontend bunu kullanıcıya gösterir).
 - CORS açık (`allow_origins=["*"]`).
 - Uyarı metinleri Türkçe ve teknik olmayan dilde (ör. "Yüz bulunamadı. Yüzünüz kadrajın ortasında olacak şekilde tekrar çekin.").

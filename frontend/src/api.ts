@@ -72,3 +72,50 @@ export async function reconstruct(files: Partial<Record<PoseId | 'video', File>>
   const res: ReconstructResult = await r.json()
   return { ...res, glbAbsUrl: url(res.glb_url) }
 }
+
+/** Sunucuda kayıtlı model (outputs/<id>/). Yalnız bu bilgisayarda durur. */
+export interface SavedModel {
+  id: string
+  name: string
+  created_at: string
+  glb_url: string
+  thumb_url: string | null
+  edits: Record<string, number>
+  warnings: string[]
+  meta?: ReconstructResult['meta']
+}
+
+async function jsonOrThrow<T>(r: Response, fallback: string): Promise<T> {
+  if (!r.ok) {
+    let msg = `${fallback} (${r.status})`
+    try {
+      const j = await r.json()
+      if (typeof j?.detail === 'string') msg = j.detail
+    } catch { /* yanıt JSON değil */ }
+    throw new Error(msg)
+  }
+  return r.json()
+}
+
+export const absUrl = (p: string) => url(p)
+
+export async function listModels(): Promise<SavedModel[]> {
+  return jsonOrThrow(await fetch(url('/models')), 'Kayıtlı modeller alınamadı')
+}
+
+export async function getModel(id: string): Promise<SavedModel> {
+  return jsonOrThrow(await fetch(url(`/models/${id}`)), 'Model açılamadı')
+}
+
+export async function updateModel(id: string, patch: { name?: string; edits?: Record<string, number> }): Promise<SavedModel> {
+  const r = await fetch(url(`/models/${id}`), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  return jsonOrThrow(r, 'Model kaydedilemedi')
+}
+
+export async function deleteModel(id: string): Promise<void> {
+  await jsonOrThrow(await fetch(url(`/models/${id}`), { method: 'DELETE' }), 'Model silinemedi')
+}

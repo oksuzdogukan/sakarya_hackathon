@@ -40,7 +40,8 @@ function MeasureTable() {
 
 export const fmt = (v: number, unit: string) => {
   const r = Math.round(v * 10) / 10
-  return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(1)} ${unit}`
+  const a = Math.abs(r)
+  return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Number.isInteger(a) ? a : a.toFixed(1)} ${unit}`
 }
 
 export default function ToolPanel() {
@@ -68,7 +69,12 @@ export default function ToolPanel() {
                 <span className={`tool-value ${v !== 0 ? 'changed' : ''}`}>{fmt(v, t.unit)}</span>
               </div>
               <div className="tool-row">
-                <span className="range-end">{t.min}</span>
+                <button
+                  className="step-btn"
+                  aria-label={`${t.label}: azalt`}
+                  disabled={v <= t.min}
+                  onClick={() => { setValue(t.id, Math.max(t.min, v - t.step)); commit() }}
+                >−</button>
                 <input
                   type="range"
                   min={t.min}
@@ -83,7 +89,12 @@ export default function ToolPanel() {
                   onBlur={commit}
                   onDoubleClick={() => { setValue(t.id, 0); commit() }}
                 />
-                <span className="range-end">+{t.max}</span>
+                <button
+                  className="step-btn"
+                  aria-label={`${t.label}: artır`}
+                  disabled={v >= t.max}
+                  onClick={() => { setValue(t.id, Math.min(t.max, v + t.step)); commit() }}
+                >+</button>
               </div>
               <div className="tool-hint">{t.hint}</div>
             </div>

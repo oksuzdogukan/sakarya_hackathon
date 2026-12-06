@@ -14,14 +14,14 @@ export interface ToolDef {
   refView: ViewId
 }
 
-/** Rapor Bölüm 6'daki 6 temel araç. Aralıklar rapordaki önerilerdir. */
+/** Rapor Bölüm 6'daki 6 temel araç. Aralıklar −8…+8, 1'er adım. */
 export const TOOLS: ToolDef[] = [
-  { id: 'hump', label: 'Burun sırtı kemeri', hint: 'Yandan görünen kemeri azaltır (−) ya da artırır (+)', unit: 'mm', min: -4, max: 2, step: 0.1, refView: 'r90' },
-  { id: 'tipProjection', label: 'Burun ucu çıkıklığı', hint: 'Burun ucunu öne (+) ya da geriye (−) alır', unit: 'mm', min: -4, max: 4, step: 0.1, refView: 'r90' },
-  { id: 'tipRotation', label: 'Burun ucu kalkıklığı', hint: 'Burun ucunu yukarı (+) kaldırır ya da aşağı (−) indirir', unit: '°', min: -15, max: 15, step: 0.5, refView: 'r90' },
-  { id: 'tipWidth', label: 'Burun ucu genişliği', hint: 'Burun ucunu inceltir (−) ya da genişletir (+)', unit: 'mm', min: -3, max: 1, step: 0.1, refView: 'front' },
-  { id: 'alarBase', label: 'Kanat tabanı genişliği', hint: 'Kanatların yüze birleştiği genişlik', unit: 'mm', min: -4, max: 2, step: 0.1, refView: 'bottom' },
-  { id: 'dorsumWidth', label: 'Burun sırtı genişliği', hint: 'Önden bakışta sırt çizgisinin genişliği', unit: 'mm', min: -2, max: 2, step: 0.1, refView: 'front' },
+  { id: 'hump', label: 'Burun sırtı kemeri', hint: 'Yandan görünen kemeri azaltır (−) ya da artırır (+)', unit: 'mm', min: -8, max: 8, step: 1, refView: 'r90' },
+  { id: 'tipProjection', label: 'Burun ucu çıkıklığı', hint: 'Burun ucunu öne (+) ya da geriye (−) alır', unit: 'mm', min: -8, max: 8, step: 1, refView: 'r90' },
+  { id: 'tipRotation', label: 'Burun ucu kalkıklığı', hint: 'Burun ucunu yukarı (+) kaldırır ya da aşağı (−) indirir', unit: '°', min: -8, max: 8, step: 1, refView: 'r90' },
+  { id: 'tipWidth', label: 'Burun ucu genişliği', hint: 'Burun ucunu inceltir (−) ya da genişletir (+)', unit: 'mm', min: -8, max: 8, step: 1, refView: 'front' },
+  { id: 'alarBase', label: 'Kanat tabanı genişliği', hint: 'Kanatların yüze birleştiği genişlik', unit: 'mm', min: -8, max: 8, step: 1, refView: 'bottom' },
+  { id: 'dorsumWidth', label: 'Burun sırtı genişliği', hint: 'Önden bakışta sırt çizgisinin genişliği', unit: 'mm', min: -8, max: 8, step: 1, refView: 'front' },
 ]
 
 export type ToolValues = Record<ToolId, number>

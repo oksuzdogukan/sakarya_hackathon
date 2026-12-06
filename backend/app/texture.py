@@ -23,6 +23,8 @@ log = logging.getLogger(__name__)
 NOSE_FALLOFF = 0.012     # burun maskesinden bu mesafede (m) ön-görüntü önceliği sıfıra iner
 NOSE_SIDE_DAMP = 0.95    # burunda yan görüntülerin ağırlığı bu oranda kısılır
 EAR_FALLOFF = 0.01       # profil görüntülerinin kulaktan dışlanma geçişi (m)
+EAR_CORE = 0.02          # tek kaynak modunda: kulak maskesinden bu mesafeye (m) kadar yalnız seçilen fotoğraf,
+EAR_BAND = 0.035         # ... bu mesafede kural sıfıra iner (kişinin kulağı FLAME kulağından 1–2 cm kayık olabilir)
 EYE_FALLOFF = 0.008      # göz bölgesinden bu mesafede (m) "yalnız ön fotoğraf" kuralı sıfıra iner
 
 
@@ -123,9 +125,11 @@ def _match_color(src: np.ndarray, ref: np.ndarray, overlap: np.ndarray) -> np.nd
 def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size: int | None = None,
                   front_index: int = 0, debug_prefix=None, segs: list | None = None,
                   nose_pref: list | None = None, no_ear: list | None = None,
-                  names: list | None = None) -> np.ndarray:
+                  names: list | None = None, ear_ok: list | None = None,
+                  view_gain: list | None = None) -> np.ndarray:
     """images: RGB uint8, kameralar FLAME→OpenCV (X_cam = R X + t). segs: ops. sınıf maskeleri
-    (arka plan / kıyafet piksellerinden renk alınmaz). Döner: (size,size,3) uint8."""
+    (arka plan / kıyafet piksellerinden renk alınmaz). view_gain: ops. görüntü başına ağırlık çarpanı
+    (video kareleri < 1: yalnız fotoğrafların zayıf gördüğü yerleri kazanır). Döner: (size,size,3) uint8."""
     size = size or config.TEXTURE_SIZE
     f = get_flame().faces
     ty, tx, face, bary = uv_raster(size)
@@ -143,6 +147,11 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
     dn, _ = cKDTree(verts[nose]).query(verts)
     nose_v = np.clip(1.0 - dn / NOSE_FALLOFF, 0.0, 1.0)
     nose_w = (nose_v[tri] * bary).sum(1)
+    # burun alt yüzü (burun delikleri, kolumella): normal aşağı bakıyor (FLAME +y yukarı)
+    under_v = np.clip((-vn[:, 1] - 0.3) / 0.3, 0.0, 1.0)
+    under_w = (under_v[tri] * bary).sum(1)
+    bottom_index = names.index("bottom") if names and "bottom" in names else None
+    nose_single = config.NOSE_SOURCE == "single"
     # kulak: tam profil fotoğrafındaki kulak FLAME kulağına oturmuyor (kişinin kulak yeri/şekli farklı) →
     # kaymış ikinci bir kulak izi bırakıyordu. Profil görüntüleri kulağa renk vermez; kulak 45°'lerden gelir.
     m = get_masks()
@@ -150,6 +159,9 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
     de, _ = cKDTree(verts[ear]).query(verts)
     ear_v = np.clip(1.0 - de / EAR_FALLOFF, 0.0, 1.0)
     ear_w = (ear_v[tri] * bary).sum(1)
+    # tek kaynak: kulak + çevresi tek fotoğraftan; iki fotoğraf karışınca kayık ikinci kulak izi kalıyordu
+    earb_v = np.clip((EAR_BAND - de) / (EAR_BAND - EAR_CORE), 0.0, 1.0)
+    earb_w = (earb_v[tri] * bary).sum(1)
     # göz (göz kapağı, göz küresi): yan / alttan çekimde kişi kameraya baktığı için göz bebeği göz küresinde
     # kayar; bu görüntüler karışınca şaşı, bulanık göz oluşuyordu → göz bölgesi yalnız ön fotoğraftan.
     eye = np.concatenate([m["left_eye_region"], m["right_eye_region"], m["left_eyeball"], m["right_eyeball"]])
@@ -179,9 +191,22 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
         inside = (u >= 1) & (u < w - 2) & (v >= 1) & (v < h - 2)
         edge = np.minimum.reduce([u, v, w - 1 - u, h - 1 - v]) / (0.03 * max(h, w))
         wgt = np.clip(cosv, 0, 1) ** 3 * visible * inside * np.clip(edge, 0, 1)
-        if not (nose_pref[vi_] if nose_pref is not None else vi_ == front_index):   # ön / alttan çekim tam ağırlık
+        if view_gain is not None:
+            wgt = wgt * float(view_gain[vi_])
+        if nose_single:
+            if vi_ == front_index:
+                if bottom_index is not None:
+                    wgt = wgt * (1.0 - nose_w * under_w)
+            elif vi_ == bottom_index:
+                wgt = wgt * (1.0 - nose_w * (1.0 - under_w))
+            else:
+                wgt = wgt * (1.0 - nose_w)
+        elif not (nose_pref[vi_] if nose_pref is not None else vi_ == front_index):   # ön / alttan çekim tam ağırlık
             wgt = wgt * (1.0 - NOSE_SIDE_DAMP * nose_w)
-        if no_ear is not None and no_ear[vi_]:
+        if ear_ok is not None:
+            if not ear_ok[vi_]:
+                wgt = wgt * (1.0 - earb_w)
+        elif no_ear is not None and no_ear[vi_]:
             wgt = wgt * (1.0 - ear_w)
         if vi_ != front_index:
             wgt = wgt * (1.0 - eye_w)
@@ -229,7 +254,7 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
     tex = np.where(covered[..., None], tex, filled)
     # UV adaları arasında kenar taşması (bilinear örnekleme dikiş yapmasın)
     tex = np.clip(tex, 0, 255).astype(np.uint8)
-    _log_sources(best, total, ty, tx, (eye_w, ear_w, nose_w), names or [str(i) for i in range(len(lw))],
+    _log_sources(best, total, ty, tx, (eye_w, ear_w, earb_w * (1 - ear_w), nose_w), names or [str(i) for i in range(len(lw))],
                  debug_prefix)
     if debug_prefix is not None:
         cv2.imwrite(f"{debug_prefix}_texture_coverage.png", (np.clip(total, 0, 1) * 255).astype(np.uint8))
@@ -237,7 +262,22 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
 
 
 SOURCE_COLORS = [(255, 255, 255), (230, 60, 60), (60, 120, 240), (240, 200, 40), (60, 200, 90), (200, 80, 220),
-                 (40, 210, 210)]   # RGB; görüntü sırası: front, right45, left45, right90, left90, bottom
+                 (40, 210, 210), (255, 140, 0), (255, 105, 180), (140, 90, 40), (150, 150, 150),
+                 (120, 255, 120)]   # RGB; görüntü sırası: fotoğraflar, profil siluet görünümleri, video kareleri
+
+
+def ear_sources(names: list[str], mode: str) -> list[bool] | None:
+    """Kulak bölgesine renk verebilecek görüntüler. Her taraf kendi fotoğrafından; tercih edilen açı o tarafta
+    yoksa aynı taraftaki diğer açı, o tarafta hiç yan fotoğraf yoksa ön fotoğraf."""
+    if mode not in ("45", "90"):
+        return None
+    ok = [False] * len(names)
+    for side in ("right", "left"):
+        own = [i for i, n in enumerate(names) if n.startswith(side)]
+        pref = [i for i in own if names[i] == f"{side}{mode}"]
+        for i in (pref or own or [i for i, n in enumerate(names) if n == "front"]):
+            ok[i] = True
+    return ok
 
 
 def _log_sources(best, total, ty, tx, region_ws, names, debug_prefix):
@@ -245,7 +285,7 @@ def _log_sources(best, total, ty, tx, region_ws, names, debug_prefix):
     src = best[ty, tx]
     cov = total[ty, tx] > 1e-3
     out = {}
-    for reg, rw in zip(("göz", "kulak", "burun"), region_ws):
+    for reg, rw in zip(("göz", "kulak", "kulak çevresi", "burun"), region_ws):
         sel = (rw > 0.5) & cov
         if sel.sum() == 0:
             continue

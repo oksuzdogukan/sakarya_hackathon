@@ -134,6 +134,7 @@ button.danger { color: var(--danger); }
 .tool-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .tool-row input { flex: 1; accent-color: var(--accent); height: 28px; }
 .range-end { font-size: .75rem; color: var(--muted); width: 22px; text-align: center; }
+.step-btn { width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: 8px; font-size: 1.1rem; font-weight: 700; line-height: 1; flex: none; }
 .tool-hint { display: none; font-size: .8rem; color: var(--muted); margin-top: 4px; }
 .tool.active .tool-hint { display: block; }
 .measures { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
@@ -158,3 +159,20 @@ button.danger { color: var(--danger); }
   .panel { width: 100%; border-left: none; border-top: 1px solid var(--line); }
   .seg button span { display: none; }
 }
+
+/* ---------- Kaydedilmiş modeller ---------- */
+.saved { margin-top: 28px; }
+.saved h2 { font-size: 1.1rem; margin: 0 0 12px; }
+.saved-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; }
+.saved-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
+.saved-open { position: relative; padding: 0; border: none; border-radius: 0; aspect-ratio: 1; background: #eef3f3; display: grid; place-items: center; overflow: hidden; }
+.saved-open img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.saved-open:hover:not(:disabled) img { opacity: .85; }
+.saved-noimg { font-size: 1.6rem; font-weight: 700; color: var(--muted); }
+.saved-loading { position: absolute; inset: auto 0 0 0; background: rgba(18,50,60,.75); color: #fff; font-size: .85rem; padding: 6px; text-align: center; }
+.saved-info { padding: 10px 12px 2px; display: flex; flex-direction: column; gap: 2px; }
+.saved-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-info small { color: var(--muted); }
+.saved-actions { display: flex; justify-content: space-between; padding: 0 6px 6px; }
+.model-name { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 200px; background: var(--card); color: var(--ink); }
+.model-name:focus { outline: none; border-color: var(--accent); }

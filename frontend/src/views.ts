@@ -23,6 +23,12 @@ const D = Math.PI / 180
 export const CAMERA_DISTANCE = 0.45
 export const CAMERA_FOV = 28
 
+/**
+ * Serbest döndürmede yatay açı sınırı (±). Kafanın arkası hiçbir fotoğrafta görünmüyor (doku tahmini);
+ * kulak ve biraz arkası görünsün, ense gösterilmesin. Hazır görünümler ±90° içinde.
+ */
+export const MAX_AZIMUTH = 115 * D
+
 export const VIEWS: ViewDef[] = [
   { id: 'front', label: 'Ön', angle: '0°', az: 0, el: 0, focus: 'face', dist: CAMERA_DISTANCE },
   { id: 'r45', label: 'Sağ çapraz', angle: '+45°', az: -45 * D, el: 0, focus: 'face', dist: CAMERA_DISTANCE },
