@@ -186,7 +186,8 @@ def quality_check(view: View, expected_pose: str | None) -> list[str]:
             if np.sign(yaw) != np.sign(exp) and abs(yaw) > 10:
                 # ters yöndeyse açı büyüklüğü uyarısı anlamsız; yalnız bunu söyle
                 warns.append("Fotoğraftaki baş ters yöne dönük. Sağ ve sol fotoğraflar yer değiştirmiş olabilir.")
-            elif abs(abs(yaw) - abs(exp)) > YAW_TOL + (10 if abs(exp) > 60 else 0):
+            # ±90°: 90 − (20+15) = 55° = silhouette.PROFILE_MIN_YAW; ≥55° ölçülen profil zaten siluette kullanılıyor
+            elif abs(abs(yaw) - abs(exp)) > YAW_TOL + (15 if abs(exp) > 60 else 0):
                 if abs(yaw) < abs(exp):
                     warns.append(f"Fotoğraftaki başın biraz daha yana dönük olması gerekiyor ({target}).")
                 else:
