@@ -55,6 +55,7 @@ def reconstruct(
     left90: UploadFile | None = File(None),
     bottom: UploadFile | None = File(None),
     video: UploadFile | None = File(None),
+    hair: str | None = Form(None),   # "1" / "0": saç hacmi; yoksa config.HAIR
 ):
     images = {"front": front.file.read(), "right45": right45.file.read(), "left45": left45.file.read()}
     for name, f in (("right90", right90), ("left90", left90), ("bottom", bottom)):
@@ -66,9 +67,10 @@ def reconstruct(
             vid = (video.file.read(), video.filename)
         except Exception:  # noqa: BLE001 — video isteğe bağlı; okunamazsa fotoğraflarla devam
             log.exception("video yüklemesi okunamadı")
+    hair_on = None if hair is None else hair.strip().lower() in ("1", "true", "on", "evet")
     try:
-        res = pipeline.reconstruct(images, video=vid)
-    except ValueError as e:
+        res = pipeline.reconstruct(images, video=vid, hair=hair_on)
+    except pipeline.UserError as e:   # yalnız bilinçli, Türkçe kullanıcı mesajları; iç hatalar (numpy ValueError vb.) 500
         raise HTTPException(422, str(e)) from e
     except Exception as e:  # noqa: BLE001
         log.exception("reconstruct")

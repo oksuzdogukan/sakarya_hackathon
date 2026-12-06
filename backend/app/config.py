@@ -37,6 +37,12 @@ EAR_SOURCE = os.environ.get("EAR_SOURCE", "45")
 # yan fotoğraflar burun deliklerini mesh'in farklı yerine düşürüp kopya delik izi bırakıyordu.
 # "mix" → eski davranış (yan görüntüler burunda %95 kısılır ama yine kazanabilir)
 NOSE_SOURCE = os.environ.get("NOSE_SOURCE", "single")
+# burun deliği oyuğu: hiçbir fotoğraf deliğin içini görmüyor; doku orayı ten rengiyle dolduruyordu (alttan bakınca
+# düz pembe yama). Oyuğun derinine doğru doku kişinin teninin koyu tonuna geçer. 0 → kapalı, 1 → tam
+NOSTRIL_DARK = float(os.environ.get("NOSTRIL_DARK", "1.0"))
+# burun altı şekli (nostril.py): fit'in bozduğu delikler / burun altı şablonun damla şeklindeki delikleriyle
+# değiştirilir (kişinin burun tabanına afin oturtulur, profil çizgisi korunur). 0 → kapalı
+NOSTRIL_SHAPE = os.environ.get("NOSTRIL_SHAPE", "1") == "1"
 IRIS_DIAMETER_M = 0.0117
 N_SHAPE = 300
 N_EXPR = 100
@@ -61,9 +67,13 @@ VIDEO_MAX_FRAMES = int(os.environ.get("VIDEO_MAX_FRAMES", "4"))
 VIDEO_BUDGET_S = float(os.environ.get("VIDEO_BUDGET_S", "6"))     # video çözme süresi sınırı
 VIDEO_TEX_GAIN = float(os.environ.get("VIDEO_TEX_GAIN", "0.5"))   # dokuda video karelerinin ağırlık çarpanı
 
+# EXIF'siz fotoğraflarda odak tahmini (fit.estimate_focal). FOCAL_ESTIMATE=0 → varsayılan telefon odağı (acil kapama)
+FOCAL_ESTIMATE = os.environ.get("FOCAL_ESTIMATE", "1") == "1"
+
 # yüz ovali landmark'ları siluete kayar (fit.py, "kayan kontur")
 CONTOUR = os.environ.get("CONTOUR", "1") == "1"
 
-# saç hacmi (hair.py): kafa derisi fotoğraftaki baş siluetine kadar dışa itilir. Varsayılan KAPALI (HAIR=1 açar)
-HAIR = os.environ.get("HAIR", "0") == "1"
+# saç hacmi (hair.py): kafa derisi fotoğraftaki baş siluetine kadar dışa itilir. Varsayılan AÇIK (HAIR=0 kapatır).
+# Kullanıcı uygulamada model oluşturmadan önce açıp kapatabilir (/reconstruct `hair` alanı); alan yoksa bu değer.
+HAIR = os.environ.get("HAIR", "1") == "1"
 HAIR_MAX_M = float(os.environ.get("HAIR_MAX_M", "0.05"))          # dışa en fazla (m)

@@ -29,6 +29,15 @@ Sunucusuz deneme: `python scripts/run_local.py data/<klasör>` (klasörde `front
 opsiyonel `right90.jpg`, `left90.jpg`). Çıktı `backend/outputs/<klasör>/`, ara görseller `backend/debug/<klasör>/`.
 Fotoğrafsız test için `python scripts/synth_test.py` sentetik (yüzsüz, FLAME render) görüntüler üretir.
 
+**Duman testi (canlı test öncesi, her değişiklikten sonra):** `python scripts/smoke_all.py --quick` tüm
+`data/dev*/<kişi>` klasörlerini uçtan uca üretir ve süre / odak / fit hatası / siluet / video / uyarı tablosu basar;
+hata varsa çıkış kodu 1. `--force-safe` güvenli modu sınar, `--hair both --library` saçlı/saçsız çiftleri uygulamanın
+kayıtlı modellerine yazar. Çıktılar varsayılan olarak `backend/debug/smoke/` altına gider.
+
+**Güvenli mod:** `/reconstruct` beklenmeyen bir hatada isteği bir kez odak tahmini, profil siluet, saç, video ve debug
+görselleri kapalı olarak tekrar üretir (`meta.safe_mode = true`, Türkçe uyarı). Acil kapama bayrakları: `VIDEO=0`,
+`HAIR=0`, `FOCAL_ESTIMATE=0`, `CONTOUR=0`.
+
 ## Mimari
 `backend/app/`:
 

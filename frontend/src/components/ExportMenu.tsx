@@ -4,6 +4,7 @@ import { useStore } from '../store'
 import { TOOLS, deform } from '../deform/tools'
 import { writeFlamePositions } from '../model/loadModel'
 import { buildPafta } from '../pafta'
+import { buildJewelry, disposeJewelry, getJewelryAnchors, placeJewelry } from '../fun/jewelry'
 
 function download(data: BlobPart, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([data], { type }))
@@ -20,6 +21,7 @@ export default function ExportMenu() {
   const model = useStore((s) => s.model)
   const prep = useStore((s) => s.prep)
   const committed = useStore((s) => s.committed)
+  const jewelry = useStore((s) => s.jewelry)
   if (!model || !prep) return null
 
   const changesJson = () => ({
@@ -30,6 +32,7 @@ export default function ExportMenu() {
       tool: t.id, label: t.label, value: committed[t.id], unit: t.unit,
     })),
     all_values: committed,
+    ...(jewelry.kind !== 'none' && { jewelry }),
   })
 
   const exportOriginal = () => download(model.glbBytes, `model_${model.id}_orijinal.glb`, 'model/gltf-binary')
@@ -40,9 +43,17 @@ export default function ExportMenu() {
     writeFlamePositions(geom, pos, model.flameFaces, model.glbToFlame)
     const mesh = new THREE.Mesh(geom, model.material)
     mesh.name = 'head_edited'
-    const out = await new GLTFExporter().parseAsync(mesh, { binary: true })
+    // Takı varsa baş ile aynı sahnede (aynı koordinatlarda) dışa aktarılır.
+    const jw = buildJewelry(jewelry, null)
+    let root: THREE.Object3D = mesh
+    if (jw) {
+      placeJewelry(jw, jewelry, getJewelryAnchors(model, prep), pos)
+      root = new THREE.Group().add(mesh, jw)
+    }
+    const out = await new GLTFExporter().parseAsync(root, { binary: true })
     download(out as ArrayBuffer, `model_${model.id}_duzenlenmis.glb`, 'model/gltf-binary')
     geom.dispose()
+    disposeJewelry(jw)
   }
 
   const exportJson = () =>

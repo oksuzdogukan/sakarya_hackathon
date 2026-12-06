@@ -17,7 +17,7 @@ import torch
 from . import config
 from .embedding import get_embedding
 from .flame import batch_rodrigues, get_flame, get_masks
-from .landmarks import View
+from .landmarks import View, focal_px_from_f35
 from .topology import vertex_neighbors
 
 log = logging.getLogger(__name__)
@@ -684,6 +684,63 @@ def _silhouette_stage(views, sil_views, mesh, delta, rot, trans, Ks, lmk_loss, l
                 extra.append((tg.view, Rn, tn, Kn))
     log.info("siluet: %s", sil_err)
     return extra, sil_err, dbg
+
+
+# --- EXIF'siz fotoğraflarda odak tahmini
+# Odak bilinmezse perspektif (kamera uzaklığı) yüz şekliyle karışır: kısa odak varsayımı kamerayı yüze çok
+# yaklaştırır, fit de geride kalan yanak / çene / boynu genişleterek telafi eder → model önden "şişman" görünür
+# (uzun odaklı stüdyo ya da yapay zekâ portrelerinde belirgin). Aday odaklarla kısa fit (rijit + shape) yapılır,
+# landmark hatası + shape cezası en düşük odak seçilir. Dev setinde (iPhone, EXIF 24 mm; EXIF yok sayılarak)
+# kişi 2, 3 ve düşük kaliteli kişi 1'de 24 mm'yi buldu. Yalnız EXIF'i olmayan fotoğraflarda çalışır.
+FOCAL_CANDIDATES = tuple(float(x) for x in os.environ.get("FOCAL_CANDIDATES", "24,30,38,50,70").split(","))
+FOCAL_ITERS_SHAPE = int(os.environ.get("FOCAL_ITERS_SHAPE", "150"))
+FOCAL_PROBE_VIEWS = ("front", "right45", "left45")   # profil landmark'ları güvenilmez: tahmine girmez
+
+
+def estimate_focal(views: list[View]) -> float | None:
+    """EXIF'i olmayan görünümler için ortak 35 mm eşdeğer odak (mm); bu görünümlerin focal_px'i yerinde güncellenir.
+    Hepsinde EXIF varsa ya da tahmin yapılamazsa None döner ve focal_px'ler değişmez."""
+    unknown = [v for v in views if not v.focal_exif]
+    probe = [v for v in unknown if v.lmk is not None and v.name in FOCAL_PROBE_VIEWS]
+    if not unknown or not any(v.name == "front" for v in probe):
+        return None
+    saved = [v.focal_px for v in unknown]
+
+    def set_f35(f35: float):
+        for v in unknown:
+            h, w = v.hw
+            v.focal_px = focal_px_from_f35(f35, w, h)
+
+    diag = np.array([np.linalg.norm(v.lmk.max(0) - v.lmk.min(0)) for v in probe])
+    energies = []
+    try:
+        for f35 in FOCAL_CANDIDATES:
+            set_f35(f35)
+            r = fit(probe, iters_shape=FOCAL_ITERS_SHAPE, iters_nose=0)
+            e = float(np.mean(np.asarray(r.lmk_err_px) / diag * 100.0) + 2e-3 * float((r.shape ** 2).sum()))
+            energies.append(e if np.isfinite(e) else np.inf)
+    except Exception:  # noqa: BLE001 — sağlamlık: tahmin isteğe bağlı, varsayılan odakla devam
+        log.exception("odak tahmini başarısız; varsayılan odak kullanılıyor")
+        for v, f in zip(unknown, saved):
+            v.focal_px = f
+        return None
+    E = np.asarray(energies)
+    if not np.isfinite(E).any():
+        for v, f in zip(unknown, saved):
+            v.focal_px = f
+        return None
+    i = int(np.argmin(E))
+    best = FOCAL_CANDIDATES[i]
+    if 0 < i < len(E) - 1 and np.isfinite(E[i - 1:i + 2]).all():
+        # komşu üç adayla log(odak) üzerinde parabol: aday aralığının arasını da yakala
+        x = np.log(np.asarray(FOCAL_CANDIDATES[i - 1:i + 2]))
+        a, b, _ = np.polyfit(x, E[i - 1:i + 2], 2)
+        if a > 0:
+            best = float(np.exp(np.clip(-b / (2 * a), x[0], x[2])))
+    set_f35(best)
+    log.info("odak tahmini (EXIF yok): %.0f mm  [%s]", best,
+             ", ".join(f"{f:.0f}:{e:.3f}" for f, e in zip(FOCAL_CANDIDATES, energies)))
+    return best
 
 
 def metric_scale(views: list[View], verts: np.ndarray) -> tuple[float, str | None]:

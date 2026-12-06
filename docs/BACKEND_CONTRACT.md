@@ -5,7 +5,7 @@
 |---|---|---|---|
 | GET | `/health` | — | 200 |
 | POST | `/check` | multipart: `photo`, `pose` (`front` \| `right45` \| `left45` \| `right90` \| `left90` \| `bottom`) | `{ok, warnings: [str], yaw_deg}` |
-| POST | `/reconstruct` | multipart: `front`, `right45`, `left45` (zorunlu); `right90`, `left90`, `bottom`, `video` (opsiyonel) | `{id, glb_url, meta}` |
+| POST | `/reconstruct` | multipart: `front`, `right45`, `left45` (zorunlu); `right90`, `left90`, `bottom`, `video` (opsiyonel); `hair` = `1`/`0` (opsiyonel, saç hacmi; yoksa sunucu varsayılanı = açık) | `{id, glb_url, meta}` (`meta.hair`: saç eklendi mi) |
 | GET | `/models` | — | `[SavedModel]` (yeniden eskiye) |
 | GET | `/models/{id}` | — | `SavedModel` + `meta` |
 | PATCH | `/models/{id}` | JSON `{name?, edits?: {araç: değer}}` | `SavedModel` |
@@ -25,7 +25,11 @@
 - `video` (opsiyonel): şekle girmez; videodan farklı açılardan 2–4 kare seçilip dokuya ek kaynak olarak eklenir.
   `meta.video_frames = [{name, yaw_deg, fit_error_px}]` (video yoksa ya da kullanılamadıysa `[]`), süre
   `meta.timings.video` / `video_pose`. Video okunamazsa model yine fotoğraflarla çıkar, `warnings`'e Türkçe not düşülür.
+- `meta` ek opsiyonel alanlar (frontend "Model bilgisi" kutusunda gösterir, yoksa atlar): `safe_mode` (bool — model
+  beklenmeyen bir hatadan sonra güvenli modda üretildi), `focal_mm` (EXIF'siz fotoğraflarda tahmin edilen 35 mm eşdeğer
+  odak ya da `null`), `fit_error_px`, `silhouette_error_pct`, `photo_warnings`.
 - Hata durumunda HTTP 4xx/5xx + `{"detail": "Türkçe, teknik olmayan açıklama"}` (frontend bunu kullanıcıya gösterir).
+  422 yalnız kullanıcının düzeltebileceği durumlar içindir (ör. ön fotoğrafta yüz yok); iç hatalar 500.
 - CORS açık (`allow_origins=["*"]`).
 - Uyarı metinleri Türkçe ve teknik olmayan dilde (ör. "Yüz bulunamadı. Yüzünüz kadrajın ortasında olacak şekilde tekrar çekin.").
 

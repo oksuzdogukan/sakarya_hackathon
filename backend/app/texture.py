@@ -26,6 +26,56 @@ EAR_FALLOFF = 0.01       # profil görüntülerinin kulaktan dışlanma geçişi
 EAR_CORE = 0.02          # tek kaynak modunda: kulak maskesinden bu mesafeye (m) kadar yalnız seçilen fotoğraf,
 EAR_BAND = 0.035         # ... bu mesafede kural sıfıra iner (kişinin kulağı FLAME kulağından 1–2 cm kayık olabilir)
 EYE_FALLOFF = 0.008      # göz bölgesinden bu mesafede (m) "yalnız ön fotoğraf" kuralı sıfıra iner
+# burun deliği içi (nostril.cavity_maps): kenarda kırmızımsı ten, dibe doğru koyu. Renk = burun teni × bu katsayılar
+NOSTRIL_RIM_TINT = np.array([0.56, 0.36, 0.33], np.float32)
+NOSTRIL_DEEP_TINT = np.array([0.13, 0.085, 0.08], np.float32)
+# burun altı: hiçbir fotoğrafın iyi görmediği (en iyi ağırlık bundan küçük ≈ cos < 0.3) texel'ler fotoğraftan
+# alınmaz, çevredeki tenle doldurulur — yatık projeksiyonda fotoğraftaki delik lekesi burun altına bulaşıyordu
+UNDER_MIN_WEIGHT = 0.03
+
+
+UNDER_DARK = (0.45, 0.70)   # burun teni parlaklığına oran: altı atılır, üstü tutulur (arası yumuşak)
+
+
+def _lum(c: np.ndarray) -> np.ndarray:
+    return c[..., 0] * 0.299 + c[..., 1] * 0.587 + c[..., 2] * 0.114
+
+
+def _suppress_dark_underside(cols, wts, tri, bary, nose_w, under_w, front_index) -> None:
+    """Delik oyuğu dışındaki burun altı texel'lerinde burun teninden belirgin koyu fotoğraf renklerinin ağırlığını
+    düşürür (yerinde). Ten referansı: ön fotoğrafta iyi görülen burun texel'lerinin ortanca parlaklığı."""
+    from .nostril import cavity_maps
+
+    inside_t = (cavity_maps()[0][tri] * bary).sum(1)
+    region = (nose_w > 0.3) & (under_w > 0.1) & (inside_t < 0.5)   # deliğin ağzı dahil (rengini _darken_nostrils verir)
+    ref_sel = (nose_w > 0.5) & (wts[front_index] > 0.3)
+    if not region.any() or ref_sel.sum() < 50:
+        return
+    ref_lum = float(np.median(_lum(cols[front_index][ref_sel])))
+    if ref_lum < 1.0:
+        return
+    lo, hi = UNDER_DARK
+    for c, w in zip(cols, wts):
+        keep = np.clip((_lum(c[region]) / ref_lum - lo) / (hi - lo), 0.0, 1.0)
+        w[region] = w[region] * keep
+
+
+def _darken_nostrils(tex: np.ndarray, ty, tx, tri, bary, ref_sel: np.ndarray) -> None:
+    """Burun deliği oyuğundaki texel'leri (yerinde) kişinin teninden türetilen delik rengine geçirir:
+    oyuğun ağzında kırmızımsı ten, dibe doğru koyu. ref_sel: burun teninin rengini veren iyi görülmüş texel'ler."""
+    from .nostril import cavity_maps
+
+    inside_v, deep_v = cavity_maps()
+    a = (inside_v[tri] * bary).sum(1) * float(np.clip(config.NOSTRIL_DARK, 0.0, 1.0))
+    sel = a > 1e-3
+    if not sel.any():
+        return
+    ref = tex[ty[ref_sel], tx[ref_sel]] if ref_sel.sum() >= 50 else tex[ty, tx]
+    skin = np.median(ref, axis=0)
+    g = (deep_v[tri[sel]] * bary[sel]).sum(1)[:, None]
+    tone = skin * (NOSTRIL_RIM_TINT * (1 - g) + NOSTRIL_DEEP_TINT * g)
+    aa = a[sel][:, None]
+    tex[ty[sel], tx[sel]] = tex[ty[sel], tx[sel]] * (1 - aa) + tone * aa
 
 
 @lru_cache(maxsize=2)
@@ -234,12 +284,28 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
         overlap = (wts[i] > 0.15) & (wts[front_index] > 0.15)
         cols[i] = _match_color(cols[i], ref, overlap)
 
+    # burun altı teni: fotoğraftaki gerçek delikler mesh'teki deliklerle birebir örtüşmüyor; deliğin dışına (tene)
+    # düşen koyu delik pikselleri "çift delik" izi bırakıyordu → oyuk dışındaki burun altında tenden belirgin koyu
+    # renkler alınmaz (yerleri çevre tenle dolar), delik rengi yalnız oyuğun kendisine verilir (_darken_nostrils)
+    try:
+        _suppress_dark_underside(cols, wts, tri, bary, nose_w, under_w, front_index)
+    except Exception:  # noqa: BLE001 — isteğe bağlı iyileştirme
+        log.exception("burun altı koyu leke bastırma atlandı")
+
     # her görüntü için tam boy doku katmanı + ağırlık; sonra çok bantlı karışım
     layers, lw = [], []
     for c, w in zip(cols, wts):
         L = np.zeros((size, size, 3), np.float32); W = np.zeros((size, size), np.float32)
         L[ty, tx] = c; W[ty, tx] = w
         layers.append(_pull_push(L, W > 0)); lw.append(W)
+    # burun altı: en iyi görüntü bile çok yatık görüyorsa (fotoğraftaki delik lekesi bulaşır) fotoğraftan alma
+    under_full = np.zeros((size, size), bool)
+    under_full[ty, tx] = (nose_w > 0.3) & (under_w > 0.3)
+    kill = under_full & (np.max(lw, axis=0) < UNDER_MIN_WEIGHT)
+    if kill.any():
+        for W in lw:
+            W[kill] = 0
+        log.info("burun altı: %d texel çevre tenle doldurulacak", int(kill.sum()))
     # her texel tek görüntüden (en yüksek ağırlık). Görüntüler arası küçük hizalama farkı (özellikle kulak,
     # saç: landmark'la sabitlenmeyen bölgeler) ağırlıklı karışımda hayalet kopya ("çift kulak") üretiyordu.
     # Geçişleri çok bantlı karışım yumuşatır: alçak frekanslar bulanık maskeyle karışır, ayrıntı tek kaynaktan.
@@ -252,6 +318,11 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
     covered = total > 1e-3
     filled = _pull_push(tex, covered)
     tex = np.where(covered[..., None], tex, filled)
+    if config.NOSTRIL_DARK > 0:
+        try:   # isteğe bağlı görsel iyileştirme: hata dokuyu engellemesin
+            _darken_nostrils(tex, ty, tx, tri, bary, (nose_w > 0.5) & (total[ty, tx] > 0.3))
+        except Exception:  # noqa: BLE001
+            log.exception("burun deliği koyulaştırma atlandı")
     # UV adaları arasında kenar taşması (bilinear örnekleme dikiş yapmasın)
     tex = np.clip(tex, 0, 255).astype(np.uint8)
     _log_sources(best, total, ty, tx, (eye_w, ear_w, earb_w * (1 - ear_w), nose_w), names or [str(i) for i in range(len(lw))],

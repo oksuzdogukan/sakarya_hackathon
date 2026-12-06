@@ -35,6 +35,18 @@ export interface ReconstructResult {
 
 const url = (p: string) => new URL(p, API_URL).toString()
 
+const NETWORK_ERROR = 'Sunucuya ulaşılamadı. Sunucunun açık olduğundan emin olup tekrar deneyin.'
+
+/** fetch; ağ hatasında tarayıcının "Failed to fetch" mesajı yerine Türkçe, teknik olmayan açıklama. */
+async function request(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init)
+  } catch (e) {
+    if ((e as Error)?.name === 'AbortError') throw e
+    throw new Error(NETWORK_ERROR)
+  }
+}
+
 export async function health(): Promise<boolean> {
   if (!API_URL) return false
   try {
@@ -57,10 +69,15 @@ export async function checkPhoto(photo: File, pose: PoseId): Promise<CheckResult
   return r.json()
 }
 
-export async function reconstruct(files: Partial<Record<PoseId | 'video', File>>): Promise<ReconstructResult & { glbAbsUrl: string }> {
+/** opts.hair: saç hacmi eklensin mi (verilmezse sunucu varsayılanı). */
+export async function reconstruct(
+  files: Partial<Record<PoseId | 'video', File>>,
+  opts: { hair?: boolean } = {},
+): Promise<ReconstructResult & { glbAbsUrl: string }> {
   const fd = new FormData()
   for (const [k, f] of Object.entries(files)) if (f) fd.append(k, f)
-  const r = await fetch(url('/reconstruct'), { method: 'POST', body: fd })
+  if (opts.hair !== undefined) fd.append('hair', opts.hair ? '1' : '0')
+  const r = await request(url('/reconstruct'), { method: 'POST', body: fd })
   if (!r.ok) {
     let msg = `Model üretilemedi (${r.status})`
     try {
@@ -100,15 +117,15 @@ async function jsonOrThrow<T>(r: Response, fallback: string): Promise<T> {
 export const absUrl = (p: string) => url(p)
 
 export async function listModels(): Promise<SavedModel[]> {
-  return jsonOrThrow(await fetch(url('/models')), 'Kayıtlı modeller alınamadı')
+  return jsonOrThrow(await request(url('/models')), 'Kayıtlı modeller alınamadı')
 }
 
 export async function getModel(id: string): Promise<SavedModel> {
-  return jsonOrThrow(await fetch(url(`/models/${id}`)), 'Model açılamadı')
+  return jsonOrThrow(await request(url(`/models/${id}`)), 'Model açılamadı')
 }
 
 export async function updateModel(id: string, patch: { name?: string; edits?: Record<string, number> }): Promise<SavedModel> {
-  const r = await fetch(url(`/models/${id}`), {
+  const r = await request(url(`/models/${id}`), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
@@ -117,5 +134,5 @@ export async function updateModel(id: string, patch: { name?: string; edits?: Re
 }
 
 export async function deleteModel(id: string): Promise<void> {
-  await jsonOrThrow(await fetch(url(`/models/${id}`), { method: 'DELETE' }), 'Model silinemedi')
+  await jsonOrThrow(await request(url(`/models/${id}`), { method: 'DELETE' }), 'Model silinemedi')
 }
