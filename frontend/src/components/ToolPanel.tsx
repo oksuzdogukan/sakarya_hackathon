@@ -63,6 +63,13 @@ export default function ToolPanel() {
         {TOOLS.map((t, idx) => {
           const v = values[t.id]
           const { min, max } = toolRange(t, funMode, prep)
+          // kaydırıcı dolgusu sıfırdan değere doğru (CSS değişkenleri, theme.css)
+          const pct = (x: number) => ((x - min) / (max - min || 1)) * 100
+          const fill = {
+            '--lo': `${Math.min(pct(0), pct(v))}%`,
+            '--hi': `${Math.max(pct(0), pct(v))}%`,
+            '--c': `${pct(0)}%`,
+          } as React.CSSProperties
           const firstExtra = t.level === 'ek' && TOOLS[idx - 1]?.level !== 'ek'
           return (
             <Fragment key={t.id}>
@@ -89,6 +96,7 @@ export default function ToolPanel() {
                     step={t.step}
                     value={v}
                     aria-label={t.label}
+                    style={fill}
                     onFocus={() => active !== t.id && selectTool(t.id)}
                     onChange={(e) => setValue(t.id, Number(e.target.value))}
                     onPointerUp={commit}
