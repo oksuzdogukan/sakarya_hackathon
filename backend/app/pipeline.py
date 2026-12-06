@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 import cv2
@@ -17,8 +18,9 @@ from .export import seam_duplicates, write_glb
 from .fit import fit, metric_scale
 from .flame import get_flame, get_masks
 from .landmarks import POSE_YAW, View, detect, load_image, quality_check, segment
+from .library import save_thumbnail
 from .render import shade
-from .texture import build_texture
+from .texture import build_texture, ear_sources
 from .topology import get_topology
 
 log = logging.getLogger("pipeline")
@@ -73,13 +75,49 @@ def _debug_views(dbg: Path, views: list[View], verts, Rs, ts, Ks):
         cv2.imwrite(str(dbg / f"{v.name}_overlay.jpg"), np.hstack([lm, over]))
 
 
-def reconstruct(images: dict[str, bytes], out_id: str | None = None) -> dict:
-    """images: poz adı → dosya baytları ('front' zorunlu)."""
+def reconstruct(images: dict[str, bytes], out_id: str | None = None,
+                video: tuple[bytes, str | None] | None = None) -> dict:
+    """images: poz adı → dosya baytları ('front' zorunlu). video: ops. (baytlar, dosya adı) — yalnız dokuya ek kare."""
     with _lock:
-        return _reconstruct(images, out_id)
+        return _reconstruct(images, out_id, video)
 
 
-def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
+def _video_frames(video, views: list[View], warnings: list[str]) -> list[View]:
+    """Videodan doku için kareler. Hata modeli engellemez: uyarı eklenir, boş liste döner."""
+    if video is None or not video[0]:
+        return []
+    if not config.VIDEO:
+        log.info("video: VIDEO=0, yok sayıldı")
+        return []
+    try:
+        from .video import extract_frames
+        yaws = [v.yaw_deg if v.yaw_deg is not None else POSE_YAW.get(v.name) for v in views]
+        frames, w = extract_frames(video[0], video[1], [y for y in yaws if y is not None])
+        warnings.extend(w)
+        return frames
+    except Exception:  # noqa: BLE001 — sağlamlık: video isteğe bağlı
+        log.exception("video kareleri çıkarılamadı")
+        warnings.append("Video işlenemedi; yalnız fotoğraflar kullanıldı.")
+        return []
+
+
+def _video_cams(frames: list[View], verts, warnings: list[str]) -> list[tuple]:
+    """Sabit mesh'e göre video karelerinin kameraları. Döner: [(View, R, t, K, hata_px)]."""
+    if not frames:
+        return []
+    try:
+        from .fit import fit_cameras
+        cams = fit_cameras(frames, verts)
+        out = [(v, *c) for v, c in zip(frames, cams) if c is not None]
+    except Exception:  # noqa: BLE001
+        log.exception("video kareleri hizalanamadı")
+        out = []
+    if not out:
+        warnings.append("Videodaki kareler modele oturtulamadı; yalnız fotoğraflar kullanıldı.")
+    return out
+
+
+def _reconstruct(images: dict[str, bytes], out_id: str | None, video=None) -> dict:
     T = Timer()
     out_id = out_id or uuid.uuid4().hex[:12]
     out_dir = config.OUTPUTS_DIR / out_id
@@ -101,6 +139,10 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
     if views[0].lmk is None:
         raise ValueError("Ön fotoğrafta yüz bulunamadı. Yüzünüzün tamamen göründüğü bir fotoğraf çekin.")
     used = [v for v in views if v.lmk is not None]
+    vid_frames: list[View] = []
+    if video is not None:
+        with T("video"):
+            vid_frames = _video_frames(video, views, warnings)
     for v in views:
         if v.lmk is None and not v.name.endswith("90"):
             warnings.append(f"'{v.name}' fotoğrafında yüz bulunamadı; bu fotoğraf kullanılmadı.")
@@ -126,22 +168,58 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
         s, w = metric_scale(used, r.verts)
         if w:
             warnings.append(w)
-    tex_views = used + [e[0] for e in r.extra_views]
+    if config.HAIR:
+        with T("hair"):
+            try:   # sağlamlık: saç isteğe bağlı, hata → saçsız devam
+                from .hair import add_hair_volume
+                r.verts = add_hair_volume(r.verts, list(zip(used, r.R, r.t, r.K)) + list(r.extra_views),
+                                          debug_dir=dbg if config.DEBUG else None)
+            except Exception:  # noqa: BLE001
+                log.exception("saç hacmi eklenemedi; saçsız devam")
+    if vid_frames:
+        with T("video_pose"):
+            vid = _video_cams(vid_frames, r.verts, warnings)
+    else:
+        vid = []
+
+    def texture(with_video: bool):
+        ex = list(r.extra_views) + ([e[:4] for e in vid] if with_video else [])
+        tv = used + [e[0] for e in ex]
+        n_vid = len(vid) if with_video else 0
+        return build_texture([v.image for v in tv], r.R + [e[1] for e in ex], r.t + [e[2] for e in ex],
+                             r.K + [e[3] for e in ex], r.verts,
+                             segs=[v.seg for v in tv], nose_pref=[v.name in ("front", "bottom") for v in tv],
+                             no_ear=[v.name.endswith("90") for v in tv],
+                             names=[v.name for v in tv],
+                             ear_ok=ear_sources([v.name for v in tv], config.EAR_SOURCE),
+                             view_gain=[1.0] * (len(tv) - n_vid) + [config.VIDEO_TEX_GAIN] * n_vid,
+                             debug_prefix=str(dbg / "tex") if config.DEBUG else None)
+
     with T("texture"):
-        tex = build_texture([v.image for v in tex_views], r.R + [e[1] for e in r.extra_views],
-                            r.t + [e[2] for e in r.extra_views], r.K + [e[3] for e in r.extra_views], r.verts,
-                            segs=[v.seg for v in tex_views], nose_pref=[v.name in ("front", "bottom") for v in tex_views],
-                            no_ear=[v.name.endswith("90") for v in tex_views],
-                            names=[v.name for v in tex_views],
-                            debug_prefix=str(dbg / "tex") if config.DEBUG else None)
+        try:
+            tex = texture(with_video=bool(vid))
+        except Exception:  # noqa: BLE001 — video kareleri dokuyu bozarsa fotoğraflarla tekrar dene
+            if not vid:
+                raise
+            log.exception("video kareleriyle doku oluşturulamadı; yalnız fotoğraflarla tekrar")
+            warnings.append("Video dokuda kullanılamadı; yalnız fotoğraflar kullanıldı.")
+            vid = []
+            tex = texture(with_video=False)
         cv2.imwrite(str(out_dir / "texture.png"), cv2.cvtColor(tex, cv2.COLOR_RGB2BGR))
     with T("export"):
         verts_m = r.verts * s
         write_glb(out_dir / "model.glb", verts_m, tex)
         np.save(out_dir / "verts.npy", verts_m.astype(np.float32))
+        try:
+            save_thumbnail(out_dir, views[0].image, views[0].lmk)
+        except Exception:  # noqa: BLE001 — küçük resim modeli engellemesin
+            log.exception("küçük resim yazılamadı")
     if config.DEBUG:
         with T("debug"):
             _debug_views(dbg, used, r.verts, r.R, r.t, r.K)
+            if vid:
+                _debug_views(dbg, [e[0] for e in vid], r.verts, [e[1] for e in vid], [e[2] for e in vid],
+                             [e[3] for e in vid])
             for tg, R, t, K, vb, (Rb, tb) in r.sil_targets:
                 silhouette_debug(dbg / f"{tg.view.name}_silhouette_before.jpg", tg, vb, Rb, tb, K)
                 silhouette_debug(dbg / f"{tg.view.name}_silhouette_after.jpg", tg, r.verts, R, t, K)
@@ -159,8 +237,11 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None) -> dict:
         "fit_error_px": {v.name: round(e, 2) for v, e in zip(used, r.lmk_err_px)},
         "silhouette_error_pct": {k: list(e) for k, e in r.sil_err.items()},
         "photo_warnings": {v.name: v.warnings for v in views if v.warnings},
+        "video_frames": [{"name": e[0].name, "yaw_deg": round(float(e[0].yaw_deg), 1), "fit_error_px": round(e[4], 2)}
+                         for e in vid],
         "warnings": warnings,
         "timings": T.total(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
     }
     (out_dir / "meta.json").write_text(json.dumps(meta))
     log.info("reconstruct %s bitti: %.2fs, hata px %s", out_id, meta["timings"]["total"], meta["fit_error_px"])

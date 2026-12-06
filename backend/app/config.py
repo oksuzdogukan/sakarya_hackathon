@@ -29,6 +29,14 @@ DEBUG_DIR = BACKEND_DIR / "debug"
 DEBUG = os.environ.get("NOSE_DEBUG", "1") == "1"
 
 TEXTURE_SIZE = int(os.environ.get("TEXTURE_SIZE", "2048"))
+# kulak dokusunun kaynağı: "45" → kulak + çevresi yalnız aynı taraftaki 45° fotoğraftan,
+# "90" → yalnız aynı taraftaki 90° fotoğraftan (yoksa / hizalanamadıysa 45°'ye düşer),
+# "mix" → eski davranış (kulak 45°'lerden, çevresi en iyi görenden)
+EAR_SOURCE = os.environ.get("EAR_SOURCE", "45")
+# burun dokusu: "single" → burun tek kaynaktan (alt yüzü alttan fotoğraf varsa ondan, gerisi ön fotoğraftan);
+# yan fotoğraflar burun deliklerini mesh'in farklı yerine düşürüp kopya delik izi bırakıyordu.
+# "mix" → eski davranış (yan görüntüler burunda %95 kısılır ama yine kazanabilir)
+NOSE_SOURCE = os.environ.get("NOSE_SOURCE", "single")
 IRIS_DIAMETER_M = 0.0117
 N_SHAPE = 300
 N_EXPR = 100
@@ -47,5 +55,15 @@ DEVICE = pick_device()
 for _d in (CACHE_DIR, OUTPUTS_DIR, UPLOADS_DIR, DEBUG_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
+# video: yalnız dokuya ek kareler (video.py). VIDEO=0 → video tamamen yok sayılır (acil kapama)
+VIDEO = os.environ.get("VIDEO", "1") == "1"
+VIDEO_MAX_FRAMES = int(os.environ.get("VIDEO_MAX_FRAMES", "4"))
+VIDEO_BUDGET_S = float(os.environ.get("VIDEO_BUDGET_S", "6"))     # video çözme süresi sınırı
+VIDEO_TEX_GAIN = float(os.environ.get("VIDEO_TEX_GAIN", "0.5"))   # dokuda video karelerinin ağırlık çarpanı
+
 # yüz ovali landmark'ları siluete kayar (fit.py, "kayan kontur")
 CONTOUR = os.environ.get("CONTOUR", "1") == "1"
+
+# saç hacmi (hair.py): kafa derisi fotoğraftaki baş siluetine kadar dışa itilir. Varsayılan KAPALI (HAIR=1 açar)
+HAIR = os.environ.get("HAIR", "0") == "1"
+HAIR_MAX_M = float(os.environ.get("HAIR_MAX_M", "0.05"))          # dışa en fazla (m)

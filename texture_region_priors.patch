@@ -1,0 +1,96 @@
+diff --git a/backend/app/texture.py b/backend/app/texture.py
+index 5599b1d..07e4e81 100644
+--- a/backend/app/texture.py
++++ b/backend/app/texture.py
+@@ -112,10 +112,41 @@ def _match_color(src: np.ndarray, ref: np.ndarray, overlap: np.ndarray) -> np.nd
+     return cv2.cvtColor(out[None].astype(np.float32), cv2.COLOR_Lab2RGB)[0] * 255.0
+ 
+ 
++def _smoothstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
++    t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
++    return t * t * (3 - 2 * t)
++
++
++@lru_cache(maxsize=1)
++def _region_priors() -> tuple[np.ndarray, np.ndarray]:
++    """Şablon kafada (kişiden bağımsız) vertex başına bölge ağırlıkları:
++    central: kaş-göz-burun-dudak bölgesi (|x| < ~4.5 cm, yüzün ön yarısı) → yalnız ön fotoğraftan.
++    outer:   kulak / kafa yanı (|x| > ~7 cm) → profil fotoğraflarına izin verilen tek bölge."""
++    vt = get_flame().v_template.detach().cpu().numpy()
++    ax, z = np.abs(vt[:, 0]), vt[:, 2]
++    front_half = _smoothstep(-0.005, 0.02, z)
++    central = (1 - _smoothstep(0.045, 0.06, ax)) * front_half
++    outer = np.maximum(_smoothstep(0.06, 0.075, ax), 1 - _smoothstep(-0.02, 0.0, z))
++    return central.astype(np.float32), outer.astype(np.float32)
++
++
++def _view_yaw_deg(R: np.ndarray) -> float:
++    """Kameranın kafaya göre yaw açısı (0 = tam önden). R: FLAME→kamera."""
++    d = -R[2]                      # kameradan kafaya bakış yönünün tersi, FLAME koordinatında
++    return float(np.degrees(np.arctan2(d[0], d[2])))
++
++
+ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size: int | None = None,
+                   front_index: int = 0, debug_prefix=None, segs: list | None = None) -> np.ndarray:
+     """images: RGB uint8, kameralar FLAME→OpenCV (X_cam = R X + t). segs: ops. sınıf maskeleri
+-    (arka plan / kıyafet piksellerinden renk alınmaz). Döner: (size,size,3) uint8."""
++    (arka plan / kıyafet piksellerinden renk alınmaz). Döner: (size,size,3) uint8.
++
++    Hayalet (çift burun, kayık kaş, şaşı göz) önlemi:
++      - kaş/göz/burun/dudak yalnız ön fotoğraftan (yan fotoğraflarda kişi kameraya baktığı için
++        göz bebeği kayar; geometri birkaç mm şaşınca aynı burun iki-üç kez basılır),
++      - profil (±90°) fotoğrafları yalnız kulak / kafa yanı için,
++      - ince detay (en üst piramit katmanı) her texel'de TEK görüntüden; görüntüler arası geçiş
++        yalnız düşük frekansta (Burt–Adelson tarzı çok bantlı karışım, one-hot maske)."""
+     size = size or config.TEXTURE_SIZE
+     f = get_flame().faces
+     ty, tx, face, bary = uv_raster(size)
+@@ -124,11 +155,14 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
+     vn = vertex_normals(verts, f)
+     Nrm = (vn[tri] * bary[:, :, None]).sum(1)
+     Nrm /= np.linalg.norm(Nrm, axis=1, keepdims=True) + 1e-12
++    central_v, outer_v = _region_priors()
++    central = (central_v[tri] * bary).sum(1)
++    outer = (outer_v[tri] * bary).sum(1)
+ 
+     n_tex = len(ty)
+     cols, wts = [], []
+     segs = segs or [None] * len(images)
+-    for img, R, t, K, seg in zip(images, Rs, ts, Ks, segs):
++    for vi_, (img, R, t, K, seg) in enumerate(zip(images, Rs, ts, Ks, segs)):
+         h, w = img.shape[:2]
+         Pc = P @ R.T + t
+         nc = Nrm @ R.T
+@@ -155,6 +189,13 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
+             bad = cv2.dilate(bad, np.ones((7, 7), np.uint8))
+             ui2 = np.clip(u.round().astype(int), 0, w - 1); vi2 = np.clip(v.round().astype(int), 0, h - 1)
+             wgt = wgt * (bad[vi2, ui2] == 0)
++        # bölge önceliği: ön fotoğraf merkezde mutlak öncelikli, profil yalnız kulak/kafa yanında
++        if vi_ != front_index:
++            yaw = abs(_view_yaw_deg(np.asarray(R)))
++            if yaw >= 60:
++                wgt = wgt * outer
++            else:
++                wgt = wgt * np.maximum(1 - central, 0.02)   # ön görmüyorsa yedek olarak kalsın
+         mapx = u.astype(np.float32).reshape(1, -1)
+         mapy = v.astype(np.float32).reshape(1, -1)
+         c = np.zeros((n_tex, 3), np.float32)
+@@ -179,11 +220,15 @@ def build_texture(images: list[np.ndarray], Rs, ts, Ks, verts: np.ndarray, size:
+         L = np.zeros((size, size, 3), np.float32); W = np.zeros((size, size), np.float32)
+         L[ty, tx] = c; W[ty, tx] = w
+         layers.append(_pull_push(L, W > 0)); lw.append(W)
+-    # keskin ağırlıklar: her texel için en iyi görüntüye yakın
++    # her texel'in sahibi tek görüntü (one-hot). Skorlar önce hafifçe yumuşatılır ki sınırda
++    # benek benek sahip değişimi olmasın; geçişi piramidin alt katmanları yumuşatır.
+     wstack = np.stack(lw)
+-    wsharp = wstack ** 2
+     total = wstack.sum(0)
+-    tex = _multiband(layers, [w for w in wsharp], levels=5)
++    score = np.stack([cv2.GaussianBlur(w, (0, 0), size / 512) for w in wstack])
++    score[wstack <= 0] = 0
++    owner = score.argmax(0)
++    onehot = [((owner == i) & (wstack[i] > 0)).astype(np.float32) for i in range(len(layers))]
++    tex = _multiband(layers, onehot, levels=5)
+ 
+     covered = total > 1e-3
+     filled = _pull_push(tex, covered)

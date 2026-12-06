@@ -27,7 +27,11 @@ interface State {
   toggleMeasures: () => void
   toggleDiff: () => void
 
-  setModel: (m: HeadModel, genTimeMs: number | null) => void
+  /** Kayıtlı modelin adı (kullanıcı verir). */
+  modelName: string
+  setModelName: (n: string) => void
+  /** initial: kayıtlı modelden geri yüklenen araç değerleri. */
+  setModel: (m: HeadModel, genTimeMs: number | null, initial?: Partial<ToolValues>, name?: string) => void
   clearModel: () => void
   setValue: (id: ToolId, v: number) => void
   commit: () => void
@@ -38,6 +42,17 @@ interface State {
   setView: (v: ViewId) => void
   setMode: (m: CompareMode) => void
   setCurtain: (x: number) => void
+}
+
+/** Kayıttan gelen değerleri bilinen araçlara ve güncel aralıklara sınırla. */
+function fromSaved(v?: Partial<ToolValues>): ToolValues {
+  const out = { ...ZERO_VALUES }
+  if (!v) return out
+  for (const t of TOOLS) {
+    const x = Number(v[t.id])
+    if (Number.isFinite(x)) out[t.id] = Math.min(t.max, Math.max(t.min, Math.round(x / t.step) * t.step))
+  }
+  return out
 }
 
 const same = (a: ToolValues, b: ToolValues) => TOOLS.every((t) => a[t.id] === b[t.id])
@@ -60,21 +75,26 @@ export const useStore = create<State>((set, get) => ({
   toggleMeasures: () => set({ showMeasures: !get().showMeasures }),
   toggleDiff: () => set({ showDiff: !get().showDiff }),
 
-  setModel: (model, genTimeMs) =>
+  modelName: '',
+  setModelName: (modelName) => set({ modelName }),
+  setModel: (model, genTimeMs, initial, name = '') => {
+    const start = fromSaved(initial)
     set({
       model,
       prep: prepareNose(model),
       genTimeMs,
-      values: { ...ZERO_VALUES },
-      committed: { ...ZERO_VALUES },
+      modelName: name,
+      values: { ...start },
+      committed: { ...start },
       past: [],
       future: [],
       activeTool: null,
       view: 'front',
       viewNonce: get().viewNonce + 1,
       mode: 'edit',
-    }),
-  clearModel: () => set({ model: null, prep: null, genTimeMs: null }),
+    })
+  },
+  clearModel: () => set({ model: null, prep: null, genTimeMs: null, modelName: '' }),
 
   setValue: (id, v) => set({ values: { ...get().values, [id]: v } }),
   commit: () => {

@@ -7,8 +7,9 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
-from . import config, pipeline
+from . import config, library, pipeline
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("api")
@@ -59,16 +60,56 @@ def reconstruct(
     for name, f in (("right90", right90), ("left90", left90), ("bottom", bottom)):
         if f is not None:
             images[name] = f.file.read()
+    vid = None
+    if video is not None:
+        try:
+            vid = (video.file.read(), video.filename)
+        except Exception:  # noqa: BLE001 — video isteğe bağlı; okunamazsa fotoğraflarla devam
+            log.exception("video yüklemesi okunamadı")
     try:
-        res = pipeline.reconstruct(images)
+        res = pipeline.reconstruct(images, video=vid)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
     except Exception as e:  # noqa: BLE001
         log.exception("reconstruct")
         raise HTTPException(500, "Model oluşturulamadı. Lütfen fotoğrafları kontrol edip tekrar deneyin.") from e
-    if video is not None:
-        res["meta"]["warnings"].append("Video henüz kullanılmıyor; yalnız fotoğraflar kullanıldı.")
     return res
+
+
+class ModelUpdate(BaseModel):
+    name: str | None = None
+    edits: dict[str, float] | None = None
+
+
+_NOT_FOUND = "Model bulunamadı. Silinmiş olabilir."
+
+
+@app.get("/models")
+def models_list():
+    return library.list_models()
+
+
+@app.get("/models/{model_id}")
+def models_get(model_id: str):
+    m = library.get_model(model_id)
+    if m is None:
+        raise HTTPException(404, _NOT_FOUND)
+    return m
+
+
+@app.patch("/models/{model_id}")
+def models_update(model_id: str, body: ModelUpdate):
+    m = library.update_model(model_id, body.name, body.edits)
+    if m is None:
+        raise HTTPException(404, _NOT_FOUND)
+    return m
+
+
+@app.delete("/models/{model_id}")
+def models_delete(model_id: str):
+    if not library.delete_model(model_id):
+        raise HTTPException(404, _NOT_FOUND)
+    return {"ok": True}
 
 
 _dist = config.REPO_DIR / "frontend" / "dist"

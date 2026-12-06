@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { updateModel } from './api'
 import { useStore } from './store'
 import UploadScreen from './components/UploadScreen'
 import Viewer from './components/Viewer'
@@ -51,17 +52,65 @@ function useUrlState() {
   }, [model])
 }
 
+type SaveState = 'idle' | 'saving' | 'saved' | 'error'
+
+/** Kaydedilen (commit) araç değerlerini ve adı sunucudaki model kaydına otomatik yazar. */
+function useAutoSave(): SaveState {
+  const model = useStore((s) => s.model)
+  const committed = useStore((s) => s.committed)
+  const name = useStore((s) => s.modelName)
+  const [state, setState] = useState<SaveState>('idle')
+  const first = useRef(true)
+  useEffect(() => { first.current = true; setState('idle') }, [model])
+  useEffect(() => {
+    if (!model || model.source !== 'reconstruct') return
+    if (first.current) { first.current = false; return }   // açılıştaki ilk durum zaten kayıtlı
+    setState('saving')
+    const id = setTimeout(() => {
+      updateModel(model.id, { name, edits: committed })
+        .then(() => setState('saved'))
+        .catch(() => setState('error'))
+    }, 600)
+    return () => clearTimeout(id)
+  }, [model, committed, name])
+  return state
+}
+
+function ModelName() {
+  const model = useStore((s) => s.model)!
+  const name = useStore((s) => s.modelName)
+  if (model.source !== 'reconstruct') return null
+  return (
+    <input
+      className="model-name"
+      value={name}
+      placeholder="Model adı (ör. Ayşe – 6 Ara)"
+      maxLength={80}
+      onChange={(e) => useStore.getState().setModelName(e.target.value)}
+    />
+  )
+}
+
+const SAVE_TEXT: Record<SaveState, string> = { idle: 'Kayıtlı', saving: 'Kaydediliyor…', saved: 'Kaydedildi', error: 'Kaydedilemedi' }
+
 function Editor() {
   const model = useStore((s) => s.model)!
   const genTimeMs = useStore((s) => s.genTimeMs)
   useShortcuts()
   useUrlState()
+  const save = useAutoSave()
   return (
     <div className="editor">
       <header className="topbar">
-        <button className="link" onClick={() => useStore.getState().clearModel()}>← Yeni fotoğraflar</button>
+        <button className="link" onClick={() => useStore.getState().clearModel()}>← Modeller / yeni fotoğraflar</button>
         <h1>Burun Simülasyonu</h1>
+        <ModelName />
         {model.source === 'template' && <span className="pill">Şablon kafa (demo)</span>}
+        {model.source === 'reconstruct' && (
+          <span className={`pill ${save === 'error' ? 'off' : 'ok'}`} title="Model ve burun ayarları bu bilgisayarda saklanır">
+            {SAVE_TEXT[save]}
+          </span>
+        )}
         {genTimeMs != null && (
           <span className="pill ok" title="Yüklemeden düzenlenebilir modelin ekranda görünmesine kadar geçen süre">
             Model {(genTimeMs / 1000).toFixed(1)} sn'de hazır

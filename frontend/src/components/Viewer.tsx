@@ -9,7 +9,7 @@ import { measureSegments } from '../deform/measure'
 import { diffColors, diffGradientCss, DIFF_RANGE_MM } from '../deform/diffmap'
 import { flameNormals, writeFlamePositions } from '../model/loadModel'
 import type { NosePrep } from '../deform/weights'
-import { CAMERA_DISTANCE, CAMERA_FOV, VIEW_BY_ID, type ViewId } from '../views'
+import { CAMERA_DISTANCE, CAMERA_FOV, MAX_AZIMUTH, VIEW_BY_ID, type ViewId } from '../views'
 import { capture } from '../capture'
 
 export const LAYER_BEFORE = 1
@@ -224,8 +224,9 @@ function CameraRig({ targets }: { targets: Targets }) {
     const dist = off.length()
     const az = Math.atan2(off.x, off.z)
     const el = Math.asin(THREE.MathUtils.clamp(off.y / dist, -1, 1))
-    let daz = g.az - az
-    daz = Math.atan2(Math.sin(daz), Math.cos(daz))
+    // en kısa yol değil, doğrudan fark: yatay açı ±MAX_AZIMUTH'ta kısıtlı, kamera hep önden döner
+    // (en kısa yol arkadan geçip OrbitControls sınırına takılıyordu)
+    const daz = g.az - az
     const del = g.el - el
     const ddist = g.dist - dist
     const dt_ = tgt.distanceTo(g.target)
@@ -381,7 +382,15 @@ export default function Viewer() {
       >
         <Lights />
         <HeadPair />
-        <OrbitControls makeDefault enablePan={false} minDistance={0.12} maxDistance={1.2} target={[t.x, t.y, t.z]} />
+        <OrbitControls
+          makeDefault
+          enablePan={false}
+          minDistance={0.12}
+          maxDistance={1.2}
+          minAzimuthAngle={-MAX_AZIMUTH}
+          maxAzimuthAngle={MAX_AZIMUTH}
+          target={[t.x, t.y, t.z]}
+        />
         <CameraRig targets={targets} />
         <CompareRenderer />
         <Capturer targets={targets} />

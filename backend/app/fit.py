@@ -108,6 +108,10 @@ CONTOUR_SLAB = 0.004          # dilim yarı kalınlığı (m)
 CONTOUR_FACING = (-0.15, 0.5)  # yalnız görünür + yandan bakan: MediaPipe arkada kalan ovali siluete değil, kendi 3D tahminine koyar
 CONTOUR_WEIGHT = 0.5
 
+# Kulakta landmark yok: shape serbestken yüksek dereceli bileşenler kulağı bükebiliyor. Kulağın yerel
+# şeklini (Laplacian) şablona yakın tutan ceza; konum/ölçek serbest. 0 = kapalı (eski davranış).
+EAR_REG = float(os.environ.get("EAR_REG", "0"))
+
 
 @dataclass
 class _Contour:
@@ -212,6 +216,83 @@ def project_landmarks(verts: np.ndarray, R: np.ndarray, t: np.ndarray, K: np.nda
     return uv[0].cpu().numpy(), act[0].cpu().numpy()
 
 
+def fit_cameras(views: list[View], verts: np.ndarray, iters: int = 80, max_err: float = 0.02) -> list:
+    """Sabit (fit edilmiş) mesh'e göre yalnız kamera: shape / burun değişmez. Video kareleri için.
+    Döner: görünüm başına (R, t, K, hata_px) ya da hizalanamadıysa None (ortalama hata > max_err × yüz köşegeni)."""
+    dev = config.DEVICE
+    flame, emb = get_flame(), get_embedding()
+    faces_t = flame.faces_t
+    nose_set = set(get_masks()["nose"].tolist())
+    out: list = [None] * len(views)
+    idx = [i for i, v in enumerate(views) if v.lmk is not None]
+    if not idx:
+        return out
+    vs = [views[i] for i in idx]
+
+    is_nose_lmk = np.array([all(int(x) in nose_set for x in flame.faces[f]) for f in emb.face_idx])
+    base_w = emb.weight.astype(np.float32).copy()
+    base_w[np.isin(emb.mp_idx, list(FACE_OVAL))] *= 0.3
+    base_w[is_nose_lmk] *= 2.0
+    face_idx = torch.tensor(emb.face_idx, device=dev)
+    bary = torch.tensor(emb.bary, device=dev, dtype=torch.float32)
+    w_base = torch.tensor(base_w, device=dev)
+    w_contour = torch.full_like(w_base, CONTOUR_WEIGHT)
+    targets = torch.tensor(np.stack([v.lmk[emb.mp_idx] for v in vs]), device=dev)
+    Ks = [_K(v) for v in vs]
+    Kt = torch.tensor(np.stack(Ks), device=dev, dtype=torch.float32)
+    diag = np.array([np.linalg.norm(v.lmk.max(0) - v.lmk.min(0)) for v in vs])
+    scale = torch.tensor(diag, device=dev)
+    vt = torch.tensor(verts, device=dev, dtype=torch.float32)
+
+    lmk3d = _bary_points(vt, faces_t, face_idx, bary).cpu().numpy().astype(np.float64)
+    rvecs, tvecs = [], []
+    for v, K in zip(vs, Ks):
+        p2 = v.lmk[emb.mp_idx].astype(np.float64)
+        ok, rvec, tvec = cv2.solvePnP(lmk3d, p2, K, None, flags=cv2.SOLVEPNP_EPNP)
+        if ok:
+            ok, rvec, tvec = cv2.solvePnP(lmk3d, p2, K, None, rvec, tvec, True, cv2.SOLVEPNP_ITERATIVE)
+        if not ok or tvec[2, 0] <= 0:
+            rvec = cv2.Rodrigues(np.diag([1.0, -1.0, -1.0]))[0]; tvec = np.array([[0], [0], [0.5]])
+        rvecs.append(rvec.ravel()); tvecs.append(tvec.ravel())
+    rot = torch.tensor(np.stack(rvecs), device=dev, dtype=torch.float32, requires_grad=True)
+    trans = torch.tensor(np.stack(tvecs), device=dev, dtype=torch.float32, requires_grad=True)
+    contour = _contour_setup(dev) if config.CONTOUR else None
+
+    def loss_fn(use_contour: bool):
+        R = batch_rodrigues(rot)
+        _, uv, vis, active = _correspond(vt, faces_t, face_idx, bary, R, trans, Kt,
+                                         contour if use_contour else None)
+        d = (uv - targets) / scale[:, None, None] * 100.0
+        rho = torch.sqrt((d ** 2).sum(-1) + 0.01)
+        w = torch.where(active, w_contour[None].expand_as(vis), w_base[None]) * vis
+        per = (w * rho).sum(1) / w.sum(1).clamp(min=1e-6)
+        px = ((uv - targets).norm(dim=-1) * (vis > 0.5)).sum(1) / (vis > 0.5).sum(1).clamp(min=1)
+        return per.mean(), px
+
+    # fit'teki gibi: önce sabit eşlemeyle kaba poz, sonra kayan konturla ince ayar
+    half = iters // 2
+    opt = torch.optim.Adam([rot, trans], lr=0.01)
+    for _ in range(half):
+        opt.zero_grad(); loss_fn(False)[0].backward(); opt.step()
+    opt = torch.optim.Adam([{"params": [rot], "lr": 0.003}, {"params": [trans], "lr": 0.001}])
+    for _ in range(iters - half):
+        opt.zero_grad(); loss_fn(contour is not None)[0].backward(); opt.step()
+
+    with torch.no_grad():
+        _, px = loss_fn(contour is not None)
+        R = batch_rodrigues(rot).cpu().numpy().astype(np.float64)
+        tt = trans.detach().cpu().numpy().astype(np.float64)
+        px = px.cpu().numpy()
+    for j, i in enumerate(idx):
+        err = float(px[j])
+        ok = np.isfinite(R[j]).all() and np.isfinite(tt[j]).all() and np.isfinite(err) and tt[j][2] > 0
+        if ok and err <= max_err * diag[j]:
+            out[i] = (R[j], tt[j], Ks[j], err)
+        else:
+            log.warning("video karesi %s hizalanamadı: hata %.1f px (sınır %.1f)", vs[j].name, err, max_err * diag[j])
+    return out
+
+
 def fit(views: list[View], iters_rigid: int = 60, iters_shape: int = 300, iters_nose: int = 150,
         sil_views: list[View] | None = None, iters_sil: int = 120) -> FitResult:
     global _LAP
@@ -266,6 +347,15 @@ def fit(views: list[View], iters_rigid: int = 60, iters_shape: int = 300, iters_
     expr_mask = torch.zeros(1, config.N_EXPR, device=dev); expr_mask[:, :N_EXPR_FIT] = 1
     if _LAP is None:
         _LAP = _laplacian(v0.shape[0], dev)
+    m_all = get_masks()
+    ear_t = torch.tensor(np.concatenate([m_all["left_ear"], m_all["right_ear"]]), device=dev)
+    lap_tmpl_ear = torch.sparse.mm(_LAP, v0)[ear_t]
+
+    def ear_loss(v):
+        if EAR_REG <= 0:
+            return v.sum() * 0.0
+        return EAR_REG * ((torch.sparse.mm(_LAP, v)[ear_t] - lap_tmpl_ear) ** 2).sum(-1).mean()
+
     contour = _contour_setup(dev) if config.CONTOUR else None
     w_contour = torch.full_like(w_base, CONTOUR_WEIGHT)
     use_contour = False   # rijit aşamada kapalı: önce sabit eşlemeyle kaba poz
@@ -310,7 +400,7 @@ def fit(views: list[View], iters_rigid: int = 60, iters_shape: int = 300, iters_
     for _ in range(iters_shape):
         opt.zero_grad()
         v = mesh(False)
-        loss = lmk_loss(v) + 2e-3 * (shape ** 2).sum() + 2e-3 * (expr ** 2).sum() + 1.0 * (jaw ** 2).sum()
+        loss = lmk_loss(v) + 2e-3 * (shape ** 2).sum() + 2e-3 * (expr ** 2).sum() + 1.0 * (jaw ** 2).sum() + ear_loss(v)
         loss.backward(); opt.step(); sched.step()
 
     # 3) burun vertex offset'leri (FLAME uzayının ötesi), güçlü düzgünlük
@@ -344,7 +434,7 @@ def fit(views: list[View], iters_rigid: int = 60, iters_shape: int = 300, iters_
         try:
             extra, sil_err, sil_dbg = _silhouette_stage(
                 views, sil_views, mesh, delta, rot, trans, Ks, lmk_loss, lap0, nose_t, iters_sil,
-                shape=shape, extra_off=extra_off)
+                shape=shape, extra_off=extra_off, ear_loss=ear_loss)
             with torch.no_grad():
                 ok = all(bool(torch.isfinite(p).all()) for p in saved) and bool(torch.isfinite(mesh(True)).all())
             if not ok:
@@ -422,11 +512,11 @@ def _sil_loss(v, R, t, K, tg, sel, tau, nose_mask, use_nose=True):
 
 SIL_YAW_PRIOR = 200.0  # yüzü bulunamayan profilde baş dönüşünü ±90°'de tutan önsel (rad² başına)
 SIL_TILT_PRIOR = 100.0 # eğim/yatma: aynı taraftaki 45° görünümünkine yakın (3° ≈ 0.27 kayıp)
-SIL_SYM = 5e5          # siluet aşamasındaki burun değişikliği sol-sağ simetrik olsun
 
 
 SIL_RBF_SIGMA = 0.008   # ek burun deformasyonunun yayılımı (m)
 SIL_RBF_N = 24
+SIL_COEF_LR = float(os.environ.get("SIL_COEF_LR", "3e-4"))   # RBF burun deformasyonu öğrenme oranı
 
 
 def _nose_rbf(nose_np, v_tmpl, dev):
@@ -442,7 +532,7 @@ def _nose_rbf(nose_np, v_tmpl, dev):
 
 
 def _silhouette_stage(views, sil_views, mesh, delta, rot, trans, Ks, lmk_loss, lap0, nose_t, iters,
-                      shape=None, extra_off=None):
+                      shape=None, extra_off=None, ear_loss=None):
     from .silhouette import head_attitude, init_profile_camera, make_target, silhouette_points
     from .topology import get_topology
 
@@ -551,7 +641,7 @@ def _silhouette_stage(views, sil_views, mesh, delta, rot, trans, Ks, lmk_loss, l
         return 0.5 * (o + o[mrow] * flipx)          # tam simetrik
 
     extra_off["fn"] = rbf_off
-    params = [{"params": [coef], "lr": 3e-4}, {"params": [rot], "lr": 5e-4}, {"params": [trans], "lr": 2e-4},
+    params = [{"params": [coef], "lr": SIL_COEF_LR}, {"params": [rot], "lr": 5e-4}, {"params": [trans], "lr": 2e-4},
               {"params": [w_x], "lr": 2e-3}, {"params": [trans_x], "lr": 5e-4}]
     if shape is not None:
         params.append({"params": [shape], "lr": 0.01})
@@ -568,6 +658,8 @@ def _silhouette_stage(views, sil_views, mesh, delta, rot, trans, Ks, lmk_loss, l
             + SIL_YAW_PRIOR * (w_x[:, 1] ** 2).sum() + SIL_TILT_PRIOR * (w_x[:, [0, 2]] ** 2).sum()
         if shape is not None:
             loss = loss + 2e-3 * (shape ** 2).sum()
+        if ear_loss is not None:
+            loss = loss + ear_loss(v)
         for k in keep:
             if len(ids[k][0]) >= 10:
                 R, t = cam(k)
