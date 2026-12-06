@@ -12,10 +12,13 @@ export const FUN_RANGE: Record<ToolId, { min: number; max: number }> = {
   tipWidth: { min: -4, max: 20 },
   alarBase: { min: -4, max: 20 },
   dorsumWidth: { min: -4, max: 20 },
+  radix: { min: -8, max: 15 },
+  noseLength: { min: -10, max: 15 }, // üstünde taban dudağa katlanıyor
+  alarFlare: { min: -4, max: 20 },
 }
 
 const WIDTH_CALIB: Partial<Record<ToolId, keyof NosePrep['calib']>> = {
-  tipWidth: 'tipWidth', alarBase: 'alarBase', dorsumWidth: 'dorsumWidth',
+  tipWidth: 'tipWidth', alarBase: 'alarBase', dorsumWidth: 'dorsumWidth', alarFlare: 'alarFlare',
 }
 
 /**

@@ -9,13 +9,14 @@ export type Vec3 = [number, number, number]
  * Model hizalı kabul edilir: +y yukarı, +z ileri, x orta çizgi ~ 0.
  */
 export interface NosePrep {
-  ids: Uint32Array          // etkilenebilecek vertex'ler (burun maskesi + geçiş halkaları)
+  ids: Uint32Array          // etkilenebilecek vertex'ler (burun maskesi + geçiş halkaları + kök bölgesi)
   A: Record<AnchorName, Vec3>
   x0: number                // orta çizgi x
   L: number                 // burun yüksekliği (nasion–subnasale), m
   halfW: number             // kanatlar arası yarı genişlik, m
   dorsumNormal: Vec3        // sırta dik, öne-yukarı bakan birim vektör (sagital düzlem)
   pivot: Vec3               // uç kalkıklığı dönme merkezi
+  lengthDir: Vec3           // kökten uca birim yön (sagital düzlem), burun uzunluğu aracı
   w: {
     hump: Float32Array
     tip: Float32Array
@@ -23,9 +24,15 @@ export interface NosePrep {
     tipWidth: Float32Array
     alarBase: Float32Array
     dorsumWidth: Float32Array
+    radix: Float32Array
+    noseLength: Float32Array
+    alarFlare: Float32Array
   }
-  /** max(|x - x0| * w): ölçekleme katsayısını mm'ye çevirmek için. */
-  calib: { tipWidth: number; alarBase: number; dorsumWidth: number }
+  /**
+   * Genişliklerde max(|x - x0| * w), diğerlerinde ölçüm noktasındaki ağırlık:
+   * kaydırıcı değerini modelde tam o kadar mm'ye çevirmek için.
+   */
+  calib: { tipWidth: number; alarBase: number; dorsumWidth: number; radix: number; noseLength: number; alarFlare: number }
 }
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -41,6 +48,9 @@ const bell = (t: number, c: number, h: number) => {
   return Math.abs(u) >= 1 ? 0 : (1 - u * u) ** 2
 }
 const gauss = (d2: number, sigma: number) => Math.exp(-d2 / (2 * sigma * sigma))
+
+/** FLAME'de 3931'den itibaren göz küreleri gelir; kök aracı onlara dokunmaz. */
+const FLAME_EYEBALL_START = 3931
 
 export function prepareNose(model: HeadModel): NosePrep {
   const { base, topo } = model
@@ -77,10 +87,23 @@ export function prepareNose(model: HeadModel): NosePrep {
 
   const n = topo.flame_vertex_count
   const mk = () => new Float32Array(n)
-  const w = { hump: mk(), tip: mk(), rot: mk(), tipWidth: mk(), alarBase: mk(), dorsumWidth: mk() }
-  const ids = Uint32Array.from(topo.nose_falloff.ids)
+  const w = {
+    hump: mk(), tip: mk(), rot: mk(), tipWidth: mk(), alarBase: mk(), dorsumWidth: mk(),
+    radix: mk(), noseLength: mk(), alarFlare: mk(),
+  }
+  const noseIds = Uint32Array.from(topo.nose_falloff.ids)
 
-  ids.forEach((i, k) => {
+  // Burun uzunluğu: kökten uca yön, yalnız sagital düzlemde (simetri bozulmasın).
+  const lengthDir: Vec3 = [0, d[1] / dn, d[2] / dn]
+  // Kanat açıklığı: her tarafın kanat noktası (al) ve kanat dibi (ac).
+  const leftIsPlusX = A.alar_l[0] > A.alar_r[0]
+  const alarSide = (lx: number) => {
+    const plus = lx >= 0
+    const l = plus === leftIsPlusX
+    return { al: l ? A.alar_l : A.alar_r, ac: l ? A.alar_crease_l : A.alar_crease_r }
+  }
+
+  noseIds.forEach((i, k) => {
     const m = topo.nose_falloff.w[k]
     const p = P(i)
     const lx = p[0] - x0
@@ -95,7 +118,47 @@ export function prepareNose(model: HeadModel): NosePrep {
     const ay = p[1] - alarCenter[1], az = p[2] - alarCenter[2]
     w.alarBase[i] = m * gauss(ay * ay + az * az, 0.18 * L) * smoothstep(0.2 * halfW, 0.7 * halfW, Math.abs(lx))
     w.dorsumWidth[i] = m * bell(t, 0.45, 0.4) * gauss(lx * lx, 0.6 * halfW)
+
+    // Uzunluk: kökte 0, uçta 1; kanatlar yüze bağlı olduğundan yarı oranda izler.
+    // Uçtan aşağıdaki taban (subnasale, kanat dipleri) dudağa sıkışmasın diye yüze
+    // yakın derinlikte sabit kalır; uç ve kolumella tam hareket eder.
+    const below = smoothstep(A.pronasale[1] + 0.1 * L, A.subnasale[1], p[1])
+    const fz = smoothstep(A.subnasale[2], A.subnasale[2] + 0.8 * (A.pronasale[2] - A.subnasale[2]), p[2])
+    w.noseLength[i] = m * smoothstep(0.1, 0.9, t) * (1 - 0.5 * smoothstep(0.35 * halfW, halfW, Math.abs(lx)))
+      * (1 - below * (1 - fz))
+
+    // Kanat açıklığı: kanat dibi (ac) sabit, kanadın en dış noktası (al) ve önü dışa açılır.
+    const { al, ac } = alarSide(lx)
+    const e = sub(al, ac)
+    const s = dot(sub(p, ac), e) / dot(e, e)
+    const pa = sub(p, al)
+    w.alarFlare[i] = m * gauss(dot(pa, pa), 0.12 * L) * smoothstep(0, 1, s)
+      * smoothstep(0.3 * halfW, 0.75 * halfW, Math.abs(lx))
   })
+
+  // Burun kökü: burun maskesinin üst sınırında kaldığı için bölge ayrıca, tüm deri
+  // vertex'leri üzerinden kurulur. Kökte 1; sırtın ortasına, kaşlar arasına ve
+  // göz iç köşelerine doğru 0'a iner.
+  const tG = Math.min(-0.1, dot(sub(A.glabella, A.nasion), d) / dd)
+  const radixIds: number[] = []
+  for (let i = 0; i < Math.min(n, FLAME_EYEBALL_START); i++) {
+    const p = P(i)
+    const lx = p[0] - x0
+    const t = dot(sub(p, A.nasion), d) / dd
+    const along = t >= 0 ? bell(t, 0, 0.5) : bell(t, 0, -tG)
+    if (along === 0) continue
+    const v = along * bell(lx, 0, 0.65 * halfW) * smoothstep(-0.3 * L, -0.15 * L, p[2] - A.nasion[2])
+    if (v > 0) {
+      w.radix[i] = v
+      radixIds.push(i)
+    }
+  }
+  const idSet = new Set<number>(noseIds)
+  for (const i of radixIds) {
+    idSet.add(i)
+    idSet.add(topo.mirror_map[i])
+  }
+  const ids = Uint32Array.from([...idSet].sort((a, b) => a - b))
 
   // Simetri: sağ ve sol aynı ağırlığı alsın. Sonra her alanın tepe değeri 1 olsun.
   const mir = topo.mirror_map
@@ -120,11 +183,17 @@ export function prepareNose(model: HeadModel): NosePrep {
   // (ölçüm çizgileri de bu iki noktayı kullanır).
   const al = topo.anchors.alar_l, ar = topo.anchors.alar_r
   const alarCalib = 0.5 * (Math.abs(base[al * 3] - x0) * w.alarBase[al] + Math.abs(base[ar * 3] - x0) * w.alarBase[ar])
+  const flareCalib = 0.5 * (Math.abs(base[al * 3] - x0) * w.alarFlare[al] + Math.abs(base[ar * 3] - x0) * w.alarFlare[ar])
+  const atAnchor = (arr: Float32Array, name: AnchorName) => Math.max(0.2, arr[topo.anchors[name]])
   const calib = {
     tipWidth: lateralMax(w.tipWidth),
     alarBase: alarCalib > 1e-4 ? alarCalib : lateralMax(w.alarBase),
     dorsumWidth: lateralMax(w.dorsumWidth),
+    // Kök: nasion tam değer kadar öne/geriye; uzunluk: nasion–uç uzaklığı tam değer kadar.
+    radix: atAnchor(w.radix, 'nasion'),
+    noseLength: atAnchor(w.noseLength, 'pronasale'),
+    alarFlare: flareCalib > 1e-4 ? flareCalib : lateralMax(w.alarFlare),
   }
 
-  return { ids, A, x0, L, halfW, dorsumNormal, pivot, w, calib }
+  return { ids, A, x0, L, halfW, dorsumNormal, pivot, lengthDir, w, calib }
 }
