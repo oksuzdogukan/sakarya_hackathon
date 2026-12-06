@@ -13,7 +13,8 @@ export default function ViewBar() {
   const mode = useStore((s) => s.mode)
   const showMeasures = useStore((s) => s.showMeasures)
   const showDiff = useStore((s) => s.showDiff)
-  const { setView, setMode, toggleMeasures, toggleDiff } = useStore.getState()
+  const studio = useStore((s) => s.lightMode === 'studio')
+  const { setView, setMode, toggleMeasures, toggleDiff, setLightMode } = useStore.getState()
   return (
     <div className="viewbar">
       <div className="seg views">
@@ -38,6 +39,14 @@ export default function ViewBar() {
         </button>
         <button className={showDiff ? 'on' : ''} onClick={toggleDiff} aria-pressed={showDiff}>
           🌡 Fark haritası
+        </button>
+        <button
+          className={studio ? 'on' : ''}
+          onClick={() => setLightMode(studio ? 'photo' : 'studio')}
+          aria-pressed={studio}
+          title="Kapalı: doku fotoğraftaki gibi (benzerlik) · Açık: burun şeklini gölgeyle gösterir"
+        >
+          🔦 Şekil ışığı
         </button>
       </div>
     </div>

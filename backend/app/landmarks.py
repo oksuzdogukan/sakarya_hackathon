@@ -30,6 +30,9 @@ YAW_TOL = 20.0
 
 _lock = threading.Lock()
 _landmarker = None
+# MediaPipe çağrıları tek tek: /check istekleri (FastAPI thread havuzu) /reconstruct sürerken de gelebilir;
+# aynı landmarker / segmenter örneği iki thread'den eşzamanlı çağrılmasın. Kısa süreli, iç içe alınmaz.
+_mp_lock = threading.Lock()
 
 
 def get_landmarker():
@@ -66,13 +69,20 @@ class View:
     seg: np.ndarray | None = None       # (h,w) segmentasyon sınıfları
     blend: dict = field(default_factory=dict)   # MediaPipe ifade katsayıları (0-1)
     warnings: list[str] = field(default_factory=list)
+    focal_exif: bool = True             # False: odak EXIF'ten değil varsayımdan (fit.estimate_focal düzeltir)
 
     @property
     def hw(self):
         return self.image.shape[:2]
 
 
-def _focal_from_exif(img: Image.Image, w: int, h: int) -> float:
+def focal_px_from_f35(f35: float, w: int, h: int) -> float:
+    """35 mm eşdeğer odak (mm) → piksel odak (köşegen eşlemesi)."""
+    return float(f35) * math.hypot(w, h) / math.hypot(36.0, 24.0)
+
+
+def _focal_from_exif(img: Image.Image, w: int, h: int) -> tuple[float, bool]:
+    """(piksel odak, EXIF'ten mi). EXIF yoksa telefon ana kamerası varsayılır; fit.estimate_focal sonra düzeltir."""
     f35 = None
     try:
         exif = img.getexif()
@@ -81,20 +91,20 @@ def _focal_from_exif(img: Image.Image, w: int, h: int) -> float:
     except Exception:  # noqa: BLE001
         pass
     if not f35 or f35 < 10 or f35 > 200:
-        f35 = 26.0 if max(w, h) >= 1600 else 28.0   # telefon ana kamera varsayımı
-    return float(f35) * math.hypot(w, h) / math.hypot(36.0, 24.0)
+        return focal_px_from_f35(26.0 if max(w, h) >= 1600 else 28.0, w, h), False   # telefon ana kamera varsayımı
+    return focal_px_from_f35(f35, w, h), True
 
 
 def load_image(data: bytes, name: str) -> View:
     img = Image.open(io.BytesIO(data))
     img = ImageOps.exif_transpose(img)
     w0, h0 = img.size
-    focal0 = _focal_from_exif(img, w0, h0)
+    focal0, known = _focal_from_exif(img, w0, h0)
     img = img.convert("RGB")
     s = min(1.0, MAX_SIDE / max(w0, h0))
     if s < 1.0:
         img = img.resize((round(w0 * s), round(h0 * s)), Image.LANCZOS)
-    return View(name=name, image=np.asarray(img), focal_px=focal0 * s)
+    return View(name=name, image=np.asarray(img), focal_px=focal0 * s, focal_exif=known)
 
 
 def _yaw_pitch_from_matrix(M: np.ndarray) -> tuple[float, float]:
@@ -110,7 +120,8 @@ def detect(view: View) -> View:
     h, w = view.hw
     s = min(1.0, DETECT_SIDE / max(h, w))
     small = cv2.resize(view.image, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA) if s < 1 else view.image
-    res = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(small)))
+    with _mp_lock:
+        res = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(small)))
     view.n_faces = len(res.face_landmarks)
     if not res.face_landmarks:
         return view
@@ -322,8 +333,10 @@ def segment(view: View) -> np.ndarray:
     h, w = view.hw
     s = min(1.0, 1024 / max(h, w))
     small = cv2.resize(view.image, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA) if s < 1 else view.image
-    res = get_segmenter().segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(small)))
-    cat = res.category_mask.numpy_view().astype(np.uint8)
+    segmenter = get_segmenter()
+    with _mp_lock:
+        res = segmenter.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(small)))
+        cat = res.category_mask.numpy_view().astype(np.uint8)   # kopya: sonuç belleği kilit içinde okunur
     if cat.ndim == 3:
         cat = cat[..., 0]
     cat = cv2.resize(cat, (w, h), interpolation=cv2.INTER_NEAREST)

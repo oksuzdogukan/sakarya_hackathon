@@ -6,6 +6,8 @@ import Viewer from './components/Viewer'
 import ToolPanel from './components/ToolPanel'
 import ViewBar from './components/ViewBar'
 import ExportMenu from './components/ExportMenu'
+import ModelInfo from './components/ModelInfo'
+import Clock from './components/Clock'
 import { TOOLS } from './deform/tools'
 import { VIEW_BY_ID, type ViewId } from './views'
 import { buildPafta } from './pafta'
@@ -42,6 +44,22 @@ function useUrlState() {
     if (mode === 'side' || mode === 'curtain' || mode === 'edit') s.setMode(mode)
     if (q.get('measures') === '1') useStore.setState({ showMeasures: true })
     if (q.get('diff') === '1') useStore.setState({ showDiff: true })
+    const light = q.get('light')
+    if (light === 'photo' || light === 'studio') s.setLightMode(light)
+    // ?fun=1&jewelry=hizma&place=septum&metal=gumus → eğlence modu (test için)
+    if (q.get('fun') === '1') {
+      useStore.setState({ funMode: true })
+      const kind = q.get('jewelry')
+      if (kind === 'hizma') {
+        const place = q.get('place')
+        const metal = q.get('metal')
+        s.setJewelry({
+          kind,
+          ...((place === 'sol' || place === 'sag' || place === 'septum') && { place }),
+          ...((metal === 'altin' || metal === 'gumus') && { metal }),
+        })
+      }
+    }
     // ?pafta=preview → paftayı üretip sayfada göster (geliştirme/test için)
     if (q.get('pafta') === 'preview') {
       setTimeout(() => {
@@ -116,7 +134,9 @@ function Editor() {
             Model {(genTimeMs / 1000).toFixed(1)} sn'de hazır
           </span>
         )}
+        <ModelInfo />
         <div className="spacer" />
+        <Clock />
         <ExportMenu />
       </header>
       <main className="workspace">

@@ -15,7 +15,7 @@ import numpy as np
 
 from . import config
 from .export import seam_duplicates, write_glb
-from .fit import fit, metric_scale
+from .fit import estimate_focal, fit, metric_scale
 from .flame import get_flame, get_masks
 from .landmarks import POSE_YAW, View, detect, load_image, quality_check, segment
 from .library import save_thumbnail
@@ -25,6 +25,14 @@ from .topology import get_topology
 
 log = logging.getLogger("pipeline")
 _lock = threading.Lock()   # GPU tek iş: istekleri sıraya koy
+
+
+class UserError(ValueError):
+    """Kullanıcıya olduğu gibi gösterilecek Türkçe hata (HTTP 422). Bunun dışındaki her hata iç hatadır:
+    istek bir kez güvenli modda tekrar denenir."""
+
+
+SAFE_MODE_WARNING = "Model güvenli modda üretildi; profil burun hattı, video ve saç gibi ayrıntılar atlandı."
 
 
 class Timer:
@@ -76,10 +84,26 @@ def _debug_views(dbg: Path, views: list[View], verts, Rs, ts, Ks):
 
 
 def reconstruct(images: dict[str, bytes], out_id: str | None = None,
-                video: tuple[bytes, str | None] | None = None) -> dict:
-    """images: poz adı → dosya baytları ('front' zorunlu). video: ops. (baytlar, dosya adı) — yalnız dokuya ek kare."""
+                video: tuple[bytes, str | None] | None = None, hair: bool | None = None) -> dict:
+    """images: poz adı → dosya baytları ('front' zorunlu). video: ops. (baytlar, dosya adı) — yalnız dokuya ek kare.
+
+    Sağlamlık (canlı testte model çıkmazsa sıfır puan): UserError dışındaki her hatada aynı istek bir kez güvenli
+    modda (odak tahmini, profil siluet, saç, video ve debug görselleri kapalı) aynı çıktı klasörüne tekrar üretilir.
+    hair: saç hacmi eklensin mi (None → config.HAIR)."""
+    out_id = out_id or uuid.uuid4().hex[:12]
     with _lock:
-        return _reconstruct(images, out_id, video)
+        try:
+            return _reconstruct(images, out_id, video, hair=hair)
+        except UserError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("reconstruct %s hata verdi; güvenli modda tekrar deneniyor", out_id)
+        return _reconstruct(images, out_id, None, safe=True)
+
+
+def _fit_ok(r) -> bool:
+    """Fit sonucu (vertex'ler ve kameralar) sonlu mu."""
+    return bool(np.isfinite(r.verts).all() and all(np.isfinite(x).all() for x in (*r.R, *r.t)))
 
 
 def _video_frames(video, views: list[View], warnings: list[str]) -> list[View]:
@@ -117,30 +141,53 @@ def _video_cams(frames: list[View], verts, warnings: list[str]) -> list[tuple]:
     return out
 
 
-def _reconstruct(images: dict[str, bytes], out_id: str | None, video=None) -> dict:
+def _reconstruct(images: dict[str, bytes], out_id: str, video=None, safe: bool = False,
+                 hair: bool | None = None) -> dict:
+    """safe=True: yalnız çekirdek yol (landmark fit + doku + GLB); isteğe bağlı her adım atlanır."""
     T = Timer()
-    out_id = out_id or uuid.uuid4().hex[:12]
     out_dir = config.OUTPUTS_DIR / out_id
     out_dir.mkdir(parents=True, exist_ok=True)
+    debug = config.DEBUG and not safe
     dbg = config.DEBUG_DIR / out_id
-    if config.DEBUG:
+    if debug:
         dbg.mkdir(parents=True, exist_ok=True)
-    warnings: list[str] = []
+    warnings: list[str] = [SAFE_MODE_WARNING] if safe else []
 
     with T("load"):
         order = [k for k in ("front", "right45", "left45", "right90", "left90", "bottom") if k in images]
         order += [k for k in images if k not in order]
-        views = [load_image(images[k], k) for k in order]
+        views = []
+        for k in order:
+            try:
+                views.append(load_image(images[k], k))
+            except Exception:  # noqa: BLE001 — okunamayan ek fotoğraf modeli engellemesin; ön fotoğraf şart
+                log.exception("fotoğraf okunamadı: %s", k)
+                if k == "front":
+                    raise UserError("Ön fotoğraf açılamadı. Lütfen JPG, PNG ya da HEIC biçiminde bir fotoğraf "
+                                    "yükleyin.") from None
+                warnings.append(f"'{k}' fotoğrafı açılamadı; bu fotoğraf kullanılmadı.")
     with T("landmarks"):
         for v in views:
-            detect(v)
-            segment(v)
-            v.warnings = quality_check(v, v.name if v.name in POSE_YAW or v.name == "bottom" else None)
+            try:
+                detect(v)
+            except Exception:  # noqa: BLE001 — yüz noktası yok sayılır (aşağıda uyarı / ön fotoğrafta kullanıcı hatası)
+                log.exception("yüz noktaları bulunamadı: %s", v.name)
+                v.lmk = None
+            try:
+                segment(v)
+            except Exception:  # noqa: BLE001 — maske yalnız dokuda arka planı ayıklar ve siluet içindir
+                log.exception("segmentasyon başarısız: %s", v.name)
+                v.seg = None
+            try:   # yalnız bilgilendirme; hiçbir koşulda modeli engellemez
+                v.warnings = quality_check(v, v.name if v.name in POSE_YAW or v.name == "bottom" else None)
+            except Exception:  # noqa: BLE001
+                log.exception("kalite kontrolü başarısız: %s", v.name)
+                v.warnings = []
     if views[0].lmk is None:
-        raise ValueError("Ön fotoğrafta yüz bulunamadı. Yüzünüzün tamamen göründüğü bir fotoğraf çekin.")
+        raise UserError("Ön fotoğrafta yüz bulunamadı. Yüzünüzün tamamen göründüğü bir fotoğraf çekin.")
     used = [v for v in views if v.lmk is not None]
     vid_frames: list[View] = []
-    if video is not None:
+    if video is not None and not safe:
         with T("video"):
             vid_frames = _video_frames(video, views, warnings)
     for v in views:
@@ -151,31 +198,65 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None, video=None) -> di
     # Not: ±90° fotoğrafında yüz bulunursa landmark'ları fit'e GİRER (burun şekli için belirleyici; dışarıda
     # bırakmak dev setinde burnu belirgin şekilde bozdu).
     # siluet görünümleri: çok dönük (ör. ±60–90°) ya da yüzü bulunamayan profil fotoğrafları
-    sil_views = [v for v in views if v.seg is not None and (
+    sil_views = [] if safe else [v for v in views if v.seg is not None and (
         (v.lmk is not None and v.yaw_deg is not None and abs(v.yaw_deg) >= PROFILE_MIN_YAW)
         or (v.lmk is None and v.name.endswith("90")))]
+    focal_mm = None
+    if not safe and config.FOCAL_ESTIMATE and any(not v.focal_exif for v in views):
+        with T("focal"):   # EXIF'siz fotoğraf (ekran görüntüsü, mesajlaşma uygulaması, yapay zekâ): odağı veriden seç
+            focal_mm = estimate_focal(views)
     with T("fit"):
         r = fit(used, sil_views=sil_views)
+        if not _fit_ok(r):
+            if not safe:
+                raise RuntimeError("fit sonucu sonlu değil (NaN/inf)")
+            # son çare: şekil fit'i yok, ortalama yüz + fotoğraf kameraları → yine dokulu bir model çıkar
+            log.error("güvenli mod: fit sonucu sonlu değil; ortalama yüz şekliyle devam")
+            r = fit(used, iters_shape=0, iters_nose=0)
+            if not _fit_ok(r):
+                raise RuntimeError("ortalama yüz fit'i de sonlu değil")
+            warnings.append("Yüz şekli fotoğraflardan çıkarılamadı; ortalama yüz şekli kullanıldı.")
     # profil (±90°) burun hattı için kullanılamadıysa sessiz kalma: burun bu durumda ortalamaya yakın kalır
     for v in views:
-        if v.name.endswith("90"):
+        if v.name.endswith("90") and not safe:
             e = r.sil_err.get(v.name)
             if e is None or e[1] is None:
                 log.warning("siluet: %s burun hattı için kullanılamadı (hata %s)", v.name, e)
                 warnings.append(f"'{v.name}' profil fotoğrafından burun hattı çıkarılamadı. Sade bir arka planın "
                                 "önünde, tam yandan ve saçlar yüzü kapatmayacak şekilde tekrar çekin.")
+    if config.NOSTRIL_SHAPE and not safe:
+        with T("nostril"):
+            try:   # isteğe bağlı: hata ya da uygunsuz fit → fit'in burun altı kalır
+                from .nostril import apply_template_shape
+                vn, why = apply_template_shape(r.verts)
+                if why is None and np.isfinite(vn).all():
+                    r.verts = vn
+                else:
+                    log.warning("burun altı şablon şekli uygulanmadı: %s", why or "sonlu değil")
+            except Exception:  # noqa: BLE001
+                log.exception("burun altı şablon şekli uygulanamadı")
     with T("scale"):
         s, w = metric_scale(used, r.verts)
         if w:
             warnings.append(w)
-    if config.HAIR:
+        if not (np.isfinite(s) and s > 0):
+            log.error("ölçek sonlu değil (%s); 1.0 kullanılıyor", s)
+            s = 1.0
+    hair_done = False
+    if (config.HAIR if hair is None else hair) and not safe:
         with T("hair"):
             try:   # sağlamlık: saç isteğe bağlı, hata → saçsız devam
                 from .hair import add_hair_volume
-                r.verts = add_hair_volume(r.verts, list(zip(used, r.R, r.t, r.K)) + list(r.extra_views),
-                                          debug_dir=dbg if config.DEBUG else None)
+                vh = add_hair_volume(r.verts, list(zip(used, r.R, r.t, r.K)) + list(r.extra_views),
+                                     debug_dir=dbg if debug else None)
+                if np.isfinite(vh).all():
+                    r.verts, hair_done = vh, True
+                else:
+                    log.error("saç hacmi sonlu olmayan değer üretti; saçsız devam")
             except Exception:  # noqa: BLE001
                 log.exception("saç hacmi eklenemedi; saçsız devam")
+            if not hair_done:
+                warnings.append("Saç hacmi eklenemedi; model saçsız üretildi.")
     if vid_frames:
         with T("video_pose"):
             vid = _video_cams(vid_frames, r.verts, warnings)
@@ -193,7 +274,7 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None, video=None) -> di
                              names=[v.name for v in tv],
                              ear_ok=ear_sources([v.name for v in tv], config.EAR_SOURCE),
                              view_gain=[1.0] * (len(tv) - n_vid) + [config.VIDEO_TEX_GAIN] * n_vid,
-                             debug_prefix=str(dbg / "tex") if config.DEBUG else None)
+                             debug_prefix=str(dbg / "tex") if debug else None)
 
     with T("texture"):
         try:
@@ -214,16 +295,19 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None, video=None) -> di
             save_thumbnail(out_dir, views[0].image, views[0].lmk)
         except Exception:  # noqa: BLE001 — küçük resim modeli engellemesin
             log.exception("küçük resim yazılamadı")
-    if config.DEBUG:
+    if debug:
         with T("debug"):
-            _debug_views(dbg, used, r.verts, r.R, r.t, r.K)
-            if vid:
-                _debug_views(dbg, [e[0] for e in vid], r.verts, [e[1] for e in vid], [e[2] for e in vid],
-                             [e[3] for e in vid])
-            for tg, R, t, K, vb, (Rb, tb) in r.sil_targets:
-                silhouette_debug(dbg / f"{tg.view.name}_silhouette_before.jpg", tg, vb, Rb, tb, K)
-                silhouette_debug(dbg / f"{tg.view.name}_silhouette_after.jpg", tg, r.verts, R, t, K)
-            cv2.imwrite(str(dbg / "texture.jpg"), cv2.cvtColor(tex, cv2.COLOR_RGB2BGR))
+            try:   # GLB zaten yazıldı: debug görselleri hiçbir koşulda isteği düşürmesin
+                _debug_views(dbg, used, r.verts, r.R, r.t, r.K)
+                if vid:
+                    _debug_views(dbg, [e[0] for e in vid], r.verts, [e[1] for e in vid], [e[2] for e in vid],
+                                 [e[3] for e in vid])
+                for tg, R, t, K, vb, (Rb, tb) in r.sil_targets:
+                    silhouette_debug(dbg / f"{tg.view.name}_silhouette_before.jpg", tg, vb, Rb, tb, K)
+                    silhouette_debug(dbg / f"{tg.view.name}_silhouette_after.jpg", tg, r.verts, R, t, K)
+                cv2.imwrite(str(dbg / "texture.jpg"), cv2.cvtColor(tex, cv2.COLOR_RGB2BGR))
+            except Exception:  # noqa: BLE001
+                log.exception("debug görselleri yazılamadı (model etkilenmedi)")
 
     topo = get_topology()
     meta = {
@@ -240,6 +324,9 @@ def _reconstruct(images: dict[str, bytes], out_id: str | None, video=None) -> di
         "video_frames": [{"name": e[0].name, "yaw_deg": round(float(e[0].yaw_deg), 1), "fit_error_px": round(e[4], 2)}
                          for e in vid],
         "warnings": warnings,
+        "safe_mode": safe,
+        "hair": hair_done,
+        "focal_mm": None if focal_mm is None else round(float(focal_mm), 1),
         "timings": T.total(),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }

@@ -29,7 +29,8 @@ export async function localPhotoCheck(file: File): Promise<LocalCheck> {
   }
   const warnings: string[] = []
   const { width, height } = bmp
-  if (Math.min(width, height) < 600) warnings.push('Fotoğraf çok küçük. Yüz kadrajın büyük bölümünü kaplamalı.')
+  // Yalnız çözünürlük; yüzün kadraja oranını backend /check ölçer.
+  if (Math.min(width, height) < 400) warnings.push('Fotoğrafın çözünürlüğü çok düşük. Telefon kamerasıyla çekilmiş orijinal fotoğrafı yükleyin.')
 
   const S = 256
   const scale = S / Math.max(width, height)

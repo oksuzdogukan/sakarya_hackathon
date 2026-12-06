@@ -1,5 +1,6 @@
 import type { NosePrep } from './weights'
 import type { ViewId } from '../views'
+import { funRange } from '../fun/presets'
 
 export type ToolId = 'hump' | 'tipProjection' | 'tipRotation' | 'tipWidth' | 'alarBase' | 'dorsumWidth'
 
@@ -31,6 +32,18 @@ export const ZERO_VALUES: ToolValues = {
 }
 
 export const isZero = (v: ToolValues) => TOOLS.every((t) => v[t.id] === 0)
+
+/** Kaydırıcı aralığı: normal modda rapordaki aralık, eğlence modunda geniş aralık. */
+export function toolRange(t: ToolDef, funMode: boolean, prep: NosePrep | null): { min: number; max: number } {
+  return funMode ? funRange(t, prep) : { min: t.min, max: t.max }
+}
+
+/** Değerleri normal (rapor) aralıklarına sınırlar. */
+export function clampToNormal(v: ToolValues): ToolValues {
+  const out = { ...v }
+  for (const t of TOOLS) out[t.id] = Math.min(t.max, Math.max(t.min, v[t.id]))
+  return out
+}
 
 const MM = 0.001
 

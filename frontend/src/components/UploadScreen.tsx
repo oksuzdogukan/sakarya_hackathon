@@ -5,6 +5,7 @@ import { useStore } from '../store'
 import { isHeic, localPhotoCheck } from '../photoCheck'
 import PoseIcon from './PoseIcon'
 import SavedModels from './SavedModels'
+import Clock from './Clock'
 import type { ViewId } from '../views'
 
 type SlotId = PoseId | 'video'
@@ -75,6 +76,8 @@ export default function UploadScreen() {
   const [error, setError] = useState<string | null>(null)
   const [dragSlot, setDragSlot] = useState<SlotId | 'bulk' | null>(null)
   const [bulkNote, setBulkNote] = useState<{ ok: string[]; skipped: string[] } | null>(null)
+  /** Saç hacmi: kafa derisi fotoğraftaki saç siluetine kadar büyütülür (profilde daha benzer). */
+  const [hair, setHair] = useState(true)
 
   useEffect(() => { health().then(setBackendOk) }, [])
   // Bırakma alanı dışına düşen dosyayı tarayıcı açıp sayfadan çıkmasın.
@@ -160,7 +163,7 @@ export default function UploadScreen() {
     try {
       setBusy({ step: 'Fotoğraflar gönderiliyor ve 3D model üretiliyor…', t0 })
       const files = Object.fromEntries(Object.entries(slots).map(([k, s]) => [k, s!.file]))
-      const res = await reconstruct(files)
+      const res = await reconstruct(files, { hair })
       setBusy({ step: 'Model yükleniyor…', t0 })
       const model = await loadModel(res.glbAbsUrl, { id: res.id, source: 'reconstruct', meta: res.meta })
       useStore.getState().setModel(model, null)
@@ -191,6 +194,7 @@ export default function UploadScreen() {
         <span className={`pill ${backendOk ? 'ok' : backendOk === false ? 'off' : ''}`}>
           {backendOk === null ? 'Sunucu kontrol ediliyor…' : backendOk ? 'Sunucu bağlı' : API_URL ? 'Sunucuya ulaşılamıyor' : 'Sunucu ayarlı değil (VITE_API_URL)'}
         </span>
+        <Clock />
       </header>
 
       <label className={`bulk-drop ${dragSlot === 'bulk' ? 'dragover' : ''}`} {...dropProps('bulk', onBulk)}>
@@ -266,6 +270,13 @@ export default function UploadScreen() {
           <Progress step={busy.step} elapsed={elapsed} />
         ) : (
           <>
+            <label className="option" title="Kafa derisi fotoğraftaki saç siluetine kadar büyütülür; kapalıyken saç yalnız doku olarak görünür">
+              <input type="checkbox" checked={hair} onChange={(e) => setHair(e.target.checked)} />
+              <span>
+                <strong>Saç hacmi ekle</strong>
+                <small>Profilde saçın hacmi fotoğraftaki gibi olur</small>
+              </span>
+            </label>
             <button className="primary big" disabled={!canRun} onClick={run}>3D Modeli Oluştur</button>
             {missing.length > 0 && (
               <p className="muted">

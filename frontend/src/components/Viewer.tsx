@@ -3,7 +3,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Line, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
-import { useStore } from '../store'
+import { useStore, type LightMode } from '../store'
 import { deform, isZero } from '../deform/tools'
 import { measureSegments } from '../deform/measure'
 import { diffColors, diffGradientCss, DIFF_RANGE_MM } from '../deform/diffmap'
@@ -11,6 +11,7 @@ import { flameNormals, writeFlamePositions } from '../model/loadModel'
 import type { NosePrep } from '../deform/weights'
 import { CAMERA_DISTANCE, CAMERA_FOV, MAX_AZIMUTH, VIEW_BY_ID, type ViewId } from '../views'
 import { capture } from '../capture'
+import { buildJewelry, disposeJewelry, getJewelryAnchors, makeJewelryEnv, placeJewelry } from '../fun/jewelry'
 
 export const LAYER_BEFORE = 1
 export const LAYER_AFTER = 2
@@ -153,10 +154,35 @@ function HeadPair() {
       <mesh ref={before} geometry={model.geometry} material={model.material} />
       <mesh ref={after} geometry={afterGeom} material={model.material} />
       {showDiff && <mesh ref={overlay} geometry={overlayGeom} material={overlayMat} renderOrder={1} />}
+      <JewelryMesh pos={afterPos} />
       {showMeasures && <MeasureLines pos={model.base} layer={LAYER_BEFORE} />}
       {showMeasures && <MeasureLines pos={afterPos} layer={LAYER_AFTER} />}
     </>
   )
+}
+
+/** Burun takısı: yalnız "sonrası" katmanında, deforme yüzeyle birlikte hareket eder. */
+function JewelryMesh({ pos }: { pos: Float32Array }) {
+  const model = useStore((s) => s.model)!
+  const prep = useStore((s) => s.prep)!
+  const jewelry = useStore((s) => s.jewelry)
+  const gl = useThree((s) => s.gl)
+  const { kind, place, metal } = jewelry
+  const active = kind !== 'none'
+  const env = useMemo(() => (active ? makeJewelryEnv(gl) : null), [gl, active])
+  useEffect(() => () => env?.dispose(), [env])
+  const anchors = useMemo(() => getJewelryAnchors(model, prep), [model, prep])
+  const group = useMemo(
+    () => buildJewelry({ kind, place, metal }, env?.texture ?? null),
+    [kind, place, metal, env],
+  )
+  useEffect(() => () => disposeJewelry(group), [group])
+  useLayoutEffect(() => {
+    if (!group) return
+    placeJewelry(group, jewelry, anchors, pos)
+    group.traverse((o) => o.layers.set(LAYER_AFTER))
+  }, [group, jewelry, anchors, pos])
+  return group ? <primitive object={group} /> : null
 }
 
 /** Ölçüm çizgileri: modelin önünde (derinlik testi kapalı), ilgili katmanda. */
@@ -248,9 +274,22 @@ function CameraRig({ targets }: { targets: Targets }) {
   return null
 }
 
+/**
+ * Işık şiddetleri. Tone mapping kapalı (Canvas `flat`); three r155+ ışık modelinde kameraya dönük yüzeyin rengi
+ * ≈ doku × (ortam + yönlü·cos) / π.
+ *  photo:  ortam π, yönlü 0 → doku birebir fotoğraftaki renk ve parlaklıkta (fotoğraf zaten gölgeyi içeriyor;
+ *          üstüne ışık eklemek kenarları koyulaştırıyordu). Benzerlik karşılaştırması için.
+ *  studio: önden ≈ 1×, kenara doğru yumuşak gölge → burun şekli değişimi gözle okunur.
+ */
+const LIGHTS: Record<LightMode, { ambient: number; dir: number }> = {
+  photo: { ambient: Math.PI, dir: 0 },
+  studio: { ambient: 1.6, dir: 1.5 },
+}
+
 /** Kamerayı takip eden ışık + ortam ışığı; tüm katmanlarda geçerli. */
 function Lights() {
   const camera = useThree((s) => s.camera)
+  const lightMode = useStore((s) => s.lightMode)
   const dir = useRef<THREE.DirectionalLight>(null)
   const amb = useRef<THREE.AmbientLight>(null)
   useLayoutEffect(() => {
@@ -260,10 +299,11 @@ function Lights() {
   useFrame(() => {
     dir.current?.position.copy(camera.position).add(new THREE.Vector3(0, 0.15, 0))
   })
+  const L = LIGHTS[lightMode]
   return (
     <>
-      <ambientLight ref={amb} intensity={1.1} />
-      <directionalLight ref={dir} intensity={1.6} />
+      <ambientLight ref={amb} intensity={L.ambient} />
+      <directionalLight ref={dir} intensity={L.dir} />
     </>
   )
 }
@@ -321,7 +361,10 @@ function Overlay() {
   const setCurtain = useStore((s) => s.setCurtain)
   const values = useStore((s) => s.values)
   const showDiff = useStore((s) => s.showDiff)
+  const funMode = useStore((s) => s.funMode)
+  const hasJewelry = useStore((s) => s.jewelry.kind !== 'none')
   const ref = useRef<HTMLDivElement>(null)
+  const untouched = isZero(values) && !hasJewelry
 
   const onDrag = (e: React.PointerEvent) => {
     const r = ref.current!.getBoundingClientRect()
@@ -331,7 +374,7 @@ function Overlay() {
   return (
     <div className="overlay" ref={ref}>
       {mode === 'edit' && (
-        <span className="tag tag-after tag-tl">{isZero(values) ? 'ORİJİNAL' : 'SONRASI'}</span>
+        <span className="tag tag-after tag-tl">{untouched ? 'ORİJİNAL' : funMode ? 'EĞLENCE 🎉' : 'SONRASI'}</span>
       )}
       {mode === 'side' && (
         <>
@@ -374,7 +417,9 @@ export default function Viewer() {
   const t = targets.face
   return (
     <div className="viewer">
+      {/* flat: ACES tone mapping kapalı — fotoğraf dokusunun rengi/kontrastı değişmesin */}
       <Canvas
+        flat
         dpr={[1, 2]}
         gl={{ preserveDrawingBuffer: true, antialias: true }}
         camera={{ fov: CAMERA_FOV, near: 0.01, far: 10, position: [t.x, t.y, t.z + CAMERA_DISTANCE] }}

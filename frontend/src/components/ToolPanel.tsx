@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { useStore } from '../store'
-import { TOOLS, deform, isZero } from '../deform/tools'
+import { TOOLS, deform, isZero, toolRange } from '../deform/tools'
 import { MEASURES, measure } from '../deform/measure'
+import FunPanel from './FunPanel'
 
 function MeasureTable() {
   const model = useStore((s) => s.model)
@@ -50,14 +51,18 @@ export default function ToolPanel() {
   const active = useStore((s) => s.activeTool)
   const past = useStore((s) => s.past)
   const future = useStore((s) => s.future)
+  const funMode = useStore((s) => s.funMode)
+  const prep = useStore((s) => s.prep)
   const { setValue, commit, selectTool, undo, redo, reset } = useStore.getState()
 
   return (
     <aside className="panel">
+      <FunPanel />
       <h2>Burun araçları</h2>
       <div className="tools">
         {TOOLS.map((t) => {
           const v = values[t.id]
+          const { min, max } = toolRange(t, funMode, prep)
           return (
             <div
               key={t.id}
@@ -72,13 +77,13 @@ export default function ToolPanel() {
                 <button
                   className="step-btn"
                   aria-label={`${t.label}: azalt`}
-                  disabled={v <= t.min}
-                  onClick={() => { setValue(t.id, Math.max(t.min, v - t.step)); commit() }}
+                  disabled={v <= min}
+                  onClick={() => { setValue(t.id, Math.max(min, v - t.step)); commit() }}
                 >−</button>
                 <input
                   type="range"
-                  min={t.min}
-                  max={t.max}
+                  min={min}
+                  max={max}
                   step={t.step}
                   value={v}
                   aria-label={t.label}
@@ -92,8 +97,8 @@ export default function ToolPanel() {
                 <button
                   className="step-btn"
                   aria-label={`${t.label}: artır`}
-                  disabled={v >= t.max}
-                  onClick={() => { setValue(t.id, Math.min(t.max, v + t.step)); commit() }}
+                  disabled={v >= max}
+                  onClick={() => { setValue(t.id, Math.min(max, v + t.step)); commit() }}
                 >+</button>
               </div>
               <div className="tool-hint">{t.hint}</div>
