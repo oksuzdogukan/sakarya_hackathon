@@ -7,7 +7,7 @@ import ToolPanel from './components/ToolPanel'
 import ViewBar from './components/ViewBar'
 import ExportMenu from './components/ExportMenu'
 import ModelInfo from './components/ModelInfo'
-import Clock from './components/Clock'
+import Logo from './components/Logo'
 import { TOOLS } from './deform/tools'
 import { VIEW_BY_ID, type ViewId } from './views'
 import { buildPafta } from './pafta'
@@ -120,8 +120,11 @@ function Editor() {
   return (
     <div className="editor">
       <header className="topbar">
-        <button className="link" onClick={() => useStore.getState().clearModel()}>← Modeller / yeni fotoğraflar</button>
-        <h1>Burun Simülasyonu</h1>
+        <div className="brand">
+          <Logo size={32} />
+          <h1>Burun Simülasyonu</h1>
+        </div>
+        <button className="link back" onClick={() => useStore.getState().clearModel()}>← Modeller / yeni fotoğraflar</button>
         <ModelName />
         {model.source === 'template' && <span className="pill">Şablon kafa (demo)</span>}
         {model.source === 'reconstruct' && (
@@ -136,7 +139,6 @@ function Editor() {
         )}
         <ModelInfo />
         <div className="spacer" />
-        <Clock />
         <ExportMenu />
       </header>
       <main className="workspace">

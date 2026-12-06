@@ -184,7 +184,7 @@ def _reconstruct(images: dict[str, bytes], out_id: str, video=None, safe: bool =
                 log.exception("kalite kontrolü başarısız: %s", v.name)
                 v.warnings = []
     if views[0].lmk is None:
-        raise UserError("Ön fotoğrafta yüz bulunamadı. Yüzünüzün tamamen göründüğü bir fotoğraf çekin.")
+        raise UserError("Ön fotoğrafta yüz bulunamadı. Yüzün tamamen göründüğü bir ön fotoğraf gerekiyor.")
     used = [v for v in views if v.lmk is not None]
     vid_frames: list[View] = []
     if video is not None and not safe:
@@ -223,7 +223,7 @@ def _reconstruct(images: dict[str, bytes], out_id: str, video=None, safe: bool =
             if e is None or e[1] is None:
                 log.warning("siluet: %s burun hattı için kullanılamadı (hata %s)", v.name, e)
                 warnings.append(f"'{v.name}' profil fotoğrafından burun hattı çıkarılamadı. Sade bir arka planın "
-                                "önünde, tam yandan ve saçlar yüzü kapatmayacak şekilde tekrar çekin.")
+                                "önünde, tam yandan ve saçlar yüzü kapatmayacak şekilde çekilmeli.")
     if config.NOSTRIL_SHAPE and not safe:
         with T("nostril"):
             try:   # isteğe bağlı: hata ya da uygunsuz fit → fit'in burun altı kalır

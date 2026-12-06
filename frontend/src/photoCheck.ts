@@ -47,8 +47,8 @@ export async function localPhotoCheck(file: File): Promise<LocalCheck> {
     sum += g[i]
   }
   const mean = sum / (w * h)
-  if (mean < 60) warnings.push('Fotoğraf çok karanlık. Daha aydınlık ve eşit ışıkta çekin.')
-  if (mean > 215) warnings.push('Fotoğraf çok parlak. Doğrudan ışık ya da flaş olmadan çekin.')
+  if (mean < 60) warnings.push('Fotoğraf çok karanlık. Daha aydınlık ve eşit ışıkta çekilmeli.')
+  if (mean > 215) warnings.push('Fotoğraf çok parlak. Doğrudan ışık ya da flaş olmadan çekilmeli.')
 
   // Laplacian varyansı (orta bölge): düşükse bulanık.
   let n = 0, ls = 0, ls2 = 0
@@ -60,7 +60,7 @@ export async function localPhotoCheck(file: File): Promise<LocalCheck> {
     }
   }
   const variance = ls2 / n - (ls / n) ** 2
-  if (variance < 20) warnings.push('Fotoğraf bulanık görünüyor. Telefonu sabit tutup netleyerek tekrar çekin.')
+  if (variance < 20) warnings.push('Fotoğraf bulanık görünüyor. Telefon sabit tutulup netlenerek yeniden çekilmeli.')
 
   return { warnings, width, height, previewable: true }
 }

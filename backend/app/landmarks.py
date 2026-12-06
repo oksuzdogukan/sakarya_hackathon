@@ -160,17 +160,17 @@ def quality_check(view: View, expected_pose: str | None) -> list[str]:
             # Tam profilde MediaPipe yüzü çoğu zaman bulamaz; bu beklenir. Profil yalnız siluet (burun konturu)
             # için kullanılır, o yüzden yalnız kafanın segmenter'la seçilebildiğini ve görüntü kalitesini denetle.
             return _profile_checks(view)
-        warns.append("Fotoğrafta yüz bulunamadı. Yüzünüzün tamamen göründüğü, iyi ışıklı bir fotoğraf çekin.")
+        warns.append("Fotoğrafta yüz bulunamadı. Yüzün tamamen göründüğü, iyi ışıklı bir fotoğraf gerekiyor.")
         return warns
     if view.n_faces > 1:
-        warns.append("Fotoğrafta birden fazla yüz var. Lütfen yalnız sizin göründüğünüz bir fotoğraf çekin.")
+        warns.append("Fotoğrafta birden fazla yüz var. Fotoğrafta yalnız tek bir kişi görünmeli.")
     h, w = view.hw
     x0, y0 = view.lmk.min(0); x1, y1 = view.lmk.max(0)
     if x0 < 2 or y0 < 2 or x1 > w - 2 or y1 > h - 2:
-        warns.append("Yüzünüzün bir kısmı kadrajın dışında kalmış. Biraz uzaklaşıp tekrar çekin.")
+        warns.append("Yüzün bir kısmı kadrajın dışında kalmış. Fotoğraf biraz daha uzaktan çekilmeli.")
     fw = (x1 - x0) / w
     if fw < 0.18:
-        warns.append("Yüz fotoğrafta çok küçük. Telefonu biraz daha yaklaştırın.")
+        warns.append("Yüz fotoğrafta çok küçük. Fotoğraf biraz daha yakından çekilmeli.")
 
     xi0, yi0 = max(int(x0), 0), max(int(y0), 0)
     warns += _image_checks(view.image[yi0 : max(int(y1), yi0 + 2), xi0 : max(int(x1), xi0 + 2)])
@@ -179,24 +179,28 @@ def quality_check(view: View, expected_pose: str | None) -> list[str]:
         exp = POSE_YAW[expected_pose]
         yaw = view.yaw_deg
         if expected_pose == "front" and abs(yaw) > YAW_TOL:
-            warns.append("Kameraya tam karşıdan bakın.")
+            warns.append("Fotoğraftaki baş biraz yana dönük. Ön fotoğrafta yüz kameraya tam karşıdan bakmalı.")
         elif expected_pose != "front":
-            if abs(abs(yaw) - abs(exp)) > YAW_TOL + (10 if abs(exp) > 60 else 0):
-                if abs(yaw) < abs(exp):
-                    warns.append("Başınızı biraz daha fazla yana çevirin.")
-                else:
-                    warns.append("Başınızı biraz daha az çevirin.")
+            target = "tam profil, 90°" if abs(exp) > 60 else "yaklaşık 45°"
+            # Metinler fotoğraftaki kişiye değil fotoğrafa dair: yükleyen kişi fotoğraftaki kişi olmayabilir.
             if np.sign(yaw) != np.sign(exp) and abs(yaw) > 10:
-                warns.append("Başınızı diğer tarafa çevirmeniz gerekiyor.")
+                # ters yöndeyse açı büyüklüğü uyarısı anlamsız; yalnız bunu söyle
+                warns.append("Fotoğraftaki baş ters yöne dönük. Sağ ve sol fotoğraflar yer değiştirmiş olabilir.")
+            # ±90°: 90 − (20+15) = 55° = silhouette.PROFILE_MIN_YAW; ≥55° ölçülen profil zaten siluette kullanılıyor
+            elif abs(abs(yaw) - abs(exp)) > YAW_TOL + (15 if abs(exp) > 60 else 0):
+                if abs(yaw) < abs(exp):
+                    warns.append(f"Fotoğraftaki başın biraz daha yana dönük olması gerekiyor ({target}).")
+                else:
+                    warns.append(f"Fotoğraftaki baş gereğinden fazla dönük ({target} olmalı).")
     if expected_pose == "bottom":
         if view.yaw_deg is not None and abs(view.yaw_deg) > YAW_TOL:
-            warns.append("Başınızı sağa ya da sola çevirmeden, yalnız geriye yatırarak çekin.")
+            warns.append("Alttan fotoğrafta baş sağa ya da sola dönük olmamalı; yalnız geriye yatık olmalı.")
         if view.pitch_deg is not None and view.pitch_deg > BOTTOM_MIN_TILT:
-            warns.append("Burun delikleriniz görünmüyor. Başınızı biraz daha geriye yatırıp tekrar çekin.")
+            warns.append("Burun delikleri görünmüyor. Fotoğraftaki başın biraz daha geriye yatık olması gerekiyor.")
         warns += _condition_checks(view, front=False)
         return warns
     if view.pitch_deg is not None and abs(view.pitch_deg) > 25:
-        warns.append("Başınızı çok eğmeyin, düz tutun.")
+        warns.append("Fotoğraftaki baş öne ya da arkaya fazla eğik; baş düz olmalı.")
     if view.yaw_deg is not None and abs(view.yaw_deg) < 60:
         warns += _condition_checks(view, front=abs(view.yaw_deg) < 15)
     return warns
@@ -213,12 +217,12 @@ def _image_checks(crop: np.ndarray) -> list[str]:
     gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
     g = cv2.resize(gray, (256, max(1, round(256 * gray.shape[0] / max(gray.shape[1], 1)))))
     if cv2.Laplacian(g, cv2.CV_64F).var() < 25:
-        warns.append("Fotoğraf bulanık. Telefonu sabit tutup tekrar çekin.")
+        warns.append("Fotoğraf bulanık. Telefon sabit tutularak yeniden çekilmeli.")
     m = float(g.mean())
     if m < 60:
-        warns.append("Fotoğraf çok karanlık. Daha aydınlık bir yerde çekin.")
+        warns.append("Fotoğraf çok karanlık. Daha aydınlık bir yerde çekilmeli.")
     elif m > 215:
-        warns.append("Fotoğraf çok parlak. Doğrudan ışığa ya da flaşa bakmadan tekrar çekin.")
+        warns.append("Fotoğraf çok parlak. Doğrudan ışık ya da flaş olmadan çekilmeli.")
     return warns
 
 
@@ -228,8 +232,8 @@ def _profile_checks(view: View) -> list[str]:
         segment(view)
     head = (view.seg == SEG_FACE) | (view.seg == SEG_HAIR)
     if head.mean() < PROFILE_MIN_HEAD_FRAC or not (view.seg == SEG_FACE).any():
-        return ["Profil fotoğrafında başınız seçilemedi. Yan dönüp başınızın tamamen göründüğü, sade bir "
-                "arka planın önünde tekrar çekin."]
+        return ["Profil fotoğrafında baş seçilemedi. Başın tam yandan ve tamamen göründüğü, sade arka planlı "
+                "bir fotoğraf gerekiyor."]
     ys, xs = np.nonzero(view.seg == SEG_FACE)
     return _image_checks(view.image[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1])
 
@@ -279,29 +283,29 @@ def _condition_checks(view: View, front: bool) -> list[str]:
     l = view.lmk
     h, w = view.hw
     if glasses_score(view) > GLASSES_BRIDGE:
-        warns.append("Gözlük takıyorsunuz gibi görünüyor. Gözlüğünüzü çıkarıp tekrar çekin.")
+        warns.append("Fotoğraftaki kişi gözlüklü görünüyor. Gözlük olmadan çekilmiş bir fotoğraf gerekiyor.")
     b = view.blend
     if b:
         smile = max(b.get("mouthSmileLeft", 0), b.get("mouthSmileRight", 0))
         if smile > SMILE_MAX or b.get("jawOpen", 0) > JAW_OPEN_MAX:
-            warns.append("Yüz ifadeniz nötr olmalı. Gülümsemeden, ağzınız kapalı şekilde tekrar çekin.")
+            warns.append("Yüz ifadesi nötr olmalı: fotoğraftaki kişi gülümsememeli, ağzı kapalı olmalı.")
         if min(b.get("eyeBlinkLeft", 0), b.get("eyeBlinkRight", 0)) > BLINK_MAX:
-            warns.append("Gözleriniz kapalı görünüyor. Gözleriniz açıkken tekrar çekin.")
+            warns.append("Fotoğraftaki gözler kapalı görünüyor. Gözlerin açık olduğu bir fotoğraf gerekiyor.")
     if not front:
         return warns
     brows = [70, 63, 105, 66, 107, 336, 296, 334, 293, 300]
     if view.seg is not None:
         m = _poly_mask(h, w, l[brows + [54, 103, 67, 109, 10, 338, 297, 332, 284]])
         if m.any() and float((view.seg[m] == SEG_HAIR).mean()) > FOREHEAD_HAIR_MAX:
-            warns.append("Saçınız alnınızı kapatıyor. Alnınızı açıp tekrar çekin.")
+            warns.append("Saç alnı kapatıyor. Alnın açık olduğu bir fotoğraf gerekiyor.")
     lab = cv2.cvtColor(view.image, cv2.COLOR_RGB2Lab)[..., 0]
     ml = _poly_mask(h, w, l[[116, 117, 118, 101, 205, 187, 123]])
     mr = _poly_mask(h, w, l[[345, 346, 347, 330, 425, 411, 352]])
     if ml.any() and mr.any():
         a, c = float(lab[ml].mean()), float(lab[mr].mean())
         if abs(a - c) / max(a, c, 1.0) > LIGHT_DIFF_MAX:
-            warns.append("Yüzünüzün bir tarafı diğerinden çok daha karanlık. Işığın yüzünüze karşıdan ve eşit "
-                         "geldiği bir yerde tekrar çekin.")
+            warns.append("Yüzün bir tarafı diğerinden çok daha karanlık. Işığın yüze karşıdan ve eşit geldiği bir "
+                         "yerde çekilmeli.")
     return warns
 
 

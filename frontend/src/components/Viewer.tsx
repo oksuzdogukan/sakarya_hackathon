@@ -309,6 +309,19 @@ function Lights() {
 }
 
 /**
+ * Dar (dikey) viewport'ta yatay görüş açısını korur: telefonda ve yan yana modun yarımlarında kafa yanlardan
+ * kesilmesin. Geniş ekranda (aspect ≥ MIN_ASPECT) görüş açısı hep CAMERA_FOV — masaüstü görüntüsü değişmez.
+ */
+const MIN_ASPECT = 0.8
+function fitCamera(cam: THREE.PerspectiveCamera, aspect: number) {
+  cam.aspect = aspect
+  cam.fov = aspect >= MIN_ASPECT
+    ? CAMERA_FOV
+    : 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV) / 2) * MIN_ASPECT / aspect))
+  cam.updateProjectionMatrix()
+}
+
+/**
  * Elle render: düzenleme modunda yalnız "sonrası", yan yana modda iki viewport,
  * perde modunda scissor ile sol=öncesi / sağ=sonrası. Hepsi AYNI kamera.
  */
@@ -319,6 +332,7 @@ function CompareRenderer() {
     const w = size.width, h = size.height
     gl.setScissorTest(false)
     gl.setViewport(0, 0, w, h)
+    fitCamera(cam, w / h)
 
     if (mode === 'edit') {
       cam.layers.set(LAYER_AFTER)
@@ -328,17 +342,14 @@ function CompareRenderer() {
     gl.setScissorTest(true)
     if (mode === 'side') {
       const half = Math.floor(w / 2)
-      const aspect = cam.aspect
-      cam.aspect = half / h
-      cam.updateProjectionMatrix()
+      fitCamera(cam, half / h)
       for (const [x, layer] of [[0, LAYER_BEFORE], [half, LAYER_AFTER]] as const) {
         gl.setViewport(x, 0, half, h)
         gl.setScissor(x, 0, half, h)
         cam.layers.set(layer)
         gl.render(scene, cam)
       }
-      cam.aspect = aspect
-      cam.updateProjectionMatrix()
+      fitCamera(cam, w / h)
     } else {
       const xs = Math.round(curtain * w)
       gl.setScissor(0, 0, xs, h)
@@ -412,6 +423,25 @@ function Overlay() {
   )
 }
 
+/**
+ * Stüdyo fonu: ortası açık, kenarlara doğru hafif koyulaşan radyal degrade (her viewport'a ayrı çizilir;
+ * yan yana modda iki yarı, paftada her kare kendi fonunu alır).
+ */
+function studioBackdrop(): THREE.Texture {
+  const c = document.createElement('canvas')
+  c.width = c.height = 512
+  const g = c.getContext('2d')!
+  const grd = g.createRadialGradient(256, 210, 10, 256, 256, 400)
+  grd.addColorStop(0, '#fbfdfd')
+  grd.addColorStop(0.5, '#e8f0f1')
+  grd.addColorStop(1, '#c9d8db')
+  g.fillStyle = grd
+  g.fillRect(0, 0, 512, 512)
+  const tex = new THREE.CanvasTexture(c)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}
+
 export default function Viewer() {
   const targets = useTargets()
   const t = targets.face
@@ -423,7 +453,7 @@ export default function Viewer() {
         dpr={[1, 2]}
         gl={{ preserveDrawingBuffer: true, antialias: true }}
         camera={{ fov: CAMERA_FOV, near: 0.01, far: 10, position: [t.x, t.y, t.z + CAMERA_DISTANCE] }}
-        onCreated={({ scene }) => { scene.background = new THREE.Color('#eef2f3') }}
+        onCreated={({ scene }) => { scene.background = studioBackdrop() }}
       >
         <Lights />
         <HeadPair />

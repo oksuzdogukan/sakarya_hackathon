@@ -5,7 +5,7 @@ import { useStore } from '../store'
 import { isHeic, localPhotoCheck } from '../photoCheck'
 import PoseIcon from './PoseIcon'
 import SavedModels from './SavedModels'
-import Clock from './Clock'
+import Logo from './Logo'
 import type { ViewId } from '../views'
 
 type SlotId = PoseId | 'video'
@@ -22,10 +22,10 @@ const SLOTS: SlotDef[] = [
   { id: 'front', label: 'Ön', hint: 'Yüz kameraya dönük, nötr ifade', required: true, icon: 'front' },
   { id: 'right45', label: 'Sağ çapraz (~45°)', hint: 'Baş sağa yaklaşık 45° dönük', required: true, icon: 'r45' },
   { id: 'left45', label: 'Sol çapraz (~45°)', hint: 'Baş sola yaklaşık 45° dönük', required: true, icon: 'l45' },
-  { id: 'right90', label: 'Sağ profil (90°)', hint: 'İsteğe bağlı — burun profilini netleştirir', required: false, icon: 'r90' },
-  { id: 'left90', label: 'Sol profil (90°)', hint: 'İsteğe bağlı — burun profilini netleştirir', required: false, icon: 'l90' },
-  { id: 'bottom', label: 'Alttan (burun delikleri)', hint: 'İsteğe bağlı — baş geriye eğik, kamera çeneden yukarı bakar; burun delikleri görünsün', required: false, icon: 'bottom' },
-  { id: 'video', label: 'Kısa video (5–10 sn)', hint: 'İsteğe bağlı — baş sağdan sola yavaşça döner', required: false, icon: null },
+  { id: 'right90', label: 'Sağ profil (90°)', hint: 'Burun profilini netleştirir', required: false, icon: 'r90' },
+  { id: 'left90', label: 'Sol profil (90°)', hint: 'Burun profilini netleştirir', required: false, icon: 'l90' },
+  { id: 'bottom', label: 'Alttan (burun delikleri)', hint: 'Baş geriye eğik, kamera çeneden yukarı bakar; burun delikleri görünsün', required: false, icon: 'bottom' },
+  { id: 'video', label: 'Kısa video (5–10 sn)', hint: 'Baş sağdan sola yavaşça döner', required: false, icon: null },
 ]
 
 /**
@@ -148,6 +148,8 @@ export default function UploadScreen() {
   })
 
   const missing = SLOTS.filter((s) => s.required && !slots[s.id])
+  const requiredTotal = SLOTS.filter((s) => s.required).length
+  const requiredDone = requiredTotal - missing.length
   const canRun = missing.length === 0 && !busy && backendOk
 
   const finish = (t0: number) => {
@@ -186,15 +188,77 @@ export default function UploadScreen() {
     }
   }
 
+  const renderSlot = (s: SlotDef) => {
+    const st = slots[s.id]
+    return (
+      <label
+        key={s.id}
+        className={`slot ${s.required ? 'req' : 'opt'} ${st ? 'filled' : ''} ${st?.warnings.length ? 'warn' : ''} ${dragSlot === s.id ? 'dragover' : ''}`}
+        {...dropProps(s.id, (fl) => onFile(s, fl[0]))}
+      >
+        <input
+          type="file"
+          accept={s.id === 'video' ? 'video/*,.mov,.mp4' : 'image/*,.heic,.heif'}
+          hidden
+          onChange={(e) => { onFile(s, e.target.files?.[0]); e.target.value = '' }}
+        />
+        <div className="slot-media">
+          {st && st.previewable ? (
+            s.id === 'video' ? <video src={st.preview} muted /> : <img src={st.preview} alt={s.label} />
+          ) : s.icon ? <PoseIcon view={s.icon} size={72} /> : <span className="video-icon">▶</span>}
+          {st && !st.previewable && s.id !== 'video' && <span className="format-tag">HEIC</span>}
+        </div>
+        <div className="slot-text">
+          <strong>{s.label}</strong>
+          <span className={`badge ${s.required ? 'must' : ''}`}>{s.required ? 'Zorunlu' : 'İsteğe bağlı'}</span>
+          <small>{s.hint}</small>
+          {!st && <small className="drop-hint">Tıklayın ya da dosyayı buraya sürükleyin</small>}
+          {st?.checking && <small className="checking">Kontrol ediliyor…</small>}
+          {st?.warnings.map((w) => <small key={w} className="warning">⚠ {w}</small>)}
+          {st && !st.checking && !st.warnings.length && (
+            st.previewable || s.id === 'video'
+              ? <small className="good">✓ Uygun</small>
+              : <small className="good">✓ Yüklendi{backendOk ? '' : ' — kontrol sunucuda yapılacak'}</small>
+          )}
+        </div>
+        {st && (
+          <button className="slot-remove" onClick={(e) => { e.preventDefault(); URL.revokeObjectURL(st.preview); setSlot(s.id, undefined) }}>
+            Kaldır
+          </button>
+        )}
+      </label>
+    )
+  }
+
   return (
     <div className="upload">
       <header className="upload-head">
-        <h1>Fotoğraftan 3D Burun Simülasyonu</h1>
-        <p>Önden, sağ çaprazdan ve sol çaprazdan çekilmiş üç fotoğraf yükleyin. İyi ve eşit ışık, nötr ifade, alın açık, gözlüksüz; yüz kadrajın büyük bölümünü kaplasın.</p>
-        <span className={`pill ${backendOk ? 'ok' : backendOk === false ? 'off' : ''}`}>
-          {backendOk === null ? 'Sunucu kontrol ediliyor…' : backendOk ? 'Sunucu bağlı' : API_URL ? 'Sunucuya ulaşılamıyor' : 'Sunucu ayarlı değil (VITE_API_URL)'}
-        </span>
-        <Clock />
+        <div className="hero">
+          <Logo size={56} />
+          <div className="hero-text">
+            <h1>Fotoğraftan <span className="hl">3D</span> Burun Simülasyonu</h1>
+            <p>Önden, sağ çaprazdan ve sol çaprazdan çekilmiş üç fotoğraf yükleyin. İyi ve eşit ışık, nötr ifade, alın açık, gözlüksüz; yüz kadrajın büyük bölümünü kaplasın.</p>
+          </div>
+          <div className="hero-status">
+            <span className={`pill status ${backendOk ? 'ok' : backendOk === false ? 'off' : ''}`}>
+              {backendOk === null ? 'Sunucu kontrol ediliyor…' : backendOk ? 'Sunucu bağlı' : API_URL ? 'Sunucuya ulaşılamıyor' : 'Sunucu ayarlı değil (VITE_API_URL)'}
+            </span>
+          </div>
+        </div>
+        <ol className="flow">
+          <li className={requiredDone === requiredTotal ? 'done' : 'active'}>
+            <span className="flow-n">1</span>
+            <span>Fotoğrafları yükle <small>{requiredDone}/{requiredTotal} zorunlu</small></span>
+          </li>
+          <li className={busy ? 'active' : ''}>
+            <span className="flow-n">2</span>
+            <span>3D modeli oluştur <small>bu bilgisayarda</small></span>
+          </li>
+          <li>
+            <span className="flow-n">3</span>
+            <span>Burnu düzenle, karşılaştır <small>öncesi / sonrası</small></span>
+          </li>
+        </ol>
       </header>
 
       <label className={`bulk-drop ${dragSlot === 'bulk' ? 'dragover' : ''}`} {...dropProps('bulk', onBulk)}>
@@ -205,6 +269,10 @@ export default function UploadScreen() {
           hidden
           onChange={(e) => { onBulk(e.target.files); e.target.value = '' }}
         />
+        <svg className="bulk-icon" width="40" height="40" viewBox="0 0 24 24" aria-hidden>
+          <path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.5a4 4 0 0 1-.5 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          <path d="M12 11v9M8.5 14.5 12 11l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
         <strong>Tüm dosyaları buraya sürükleyin ya da tıklayıp birlikte seçin</strong>
         <small>
           Dosya adları pozu belirtmeli: <code>front</code>, <code>right45</code>, <code>left45</code>,{' '}
@@ -221,49 +289,10 @@ export default function UploadScreen() {
         )}
       </label>
 
-      <div className="slots">
-        {SLOTS.map((s) => {
-          const st = slots[s.id]
-          return (
-            <label
-              key={s.id}
-              className={`slot ${s.required ? 'req' : 'opt'} ${st ? 'filled' : ''} ${st?.warnings.length ? 'warn' : ''} ${dragSlot === s.id ? 'dragover' : ''}`}
-              {...dropProps(s.id, (fl) => onFile(s, fl[0]))}
-            >
-              <input
-                type="file"
-                accept={s.id === 'video' ? 'video/*,.mov,.mp4' : 'image/*,.heic,.heif'}
-                hidden
-                onChange={(e) => { onFile(s, e.target.files?.[0]); e.target.value = '' }}
-              />
-              <div className="slot-media">
-                {st && st.previewable ? (
-                  s.id === 'video' ? <video src={st.preview} muted /> : <img src={st.preview} alt={s.label} />
-                ) : s.icon ? <PoseIcon view={s.icon} size={72} /> : <span className="video-icon">▶</span>}
-                {st && !st.previewable && s.id !== 'video' && <span className="format-tag">HEIC</span>}
-              </div>
-              <div className="slot-text">
-                <strong>{s.label}</strong>
-                <span className={`badge ${s.required ? 'must' : ''}`}>{s.required ? 'Zorunlu' : 'İsteğe bağlı'}</span>
-                <small>{s.hint}</small>
-                {!st && <small className="drop-hint">Tıklayın ya da dosyayı buraya sürükleyin</small>}
-                {st?.checking && <small className="checking">Kontrol ediliyor…</small>}
-                {st?.warnings.map((w) => <small key={w} className="warning">⚠ {w}</small>)}
-                {st && !st.checking && !st.warnings.length && (
-                  st.previewable || s.id === 'video'
-                    ? <small className="good">✓ Uygun</small>
-                    : <small className="good">✓ Yüklendi{backendOk ? '' : ' — kontrol sunucuda yapılacak'}</small>
-                )}
-              </div>
-              {st && (
-                <button className="slot-remove" onClick={(e) => { e.preventDefault(); URL.revokeObjectURL(st.preview); setSlot(s.id, undefined) }}>
-                  Kaldır
-                </button>
-              )}
-            </label>
-          )
-        })}
-      </div>
+      <h2 className="slots-title">Zorunlu fotoğraflar</h2>
+      <div className="slots slots-req">{SLOTS.filter((s) => s.required).map(renderSlot)}</div>
+      <h2 className="slots-title">İsteğe bağlı <small>profil, alttan ve video benzerliği artırır</small></h2>
+      <div className="slots slots-opt">{SLOTS.filter((s) => !s.required).map(renderSlot)}</div>
 
       <div className="upload-actions">
         {busy ? (

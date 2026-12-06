@@ -51,7 +51,7 @@ FLAME dosyaları **repo kökünde `assets/flame/`** (backend/assets değil!) —
 - **GLB yalnız `tools/flame_glb.py` → `write_glb(path, v, f, vt, ft, texture_png)` ile yazılır** (`load_flame_template("assets/flame")`). `v`: (5023, 3), **metre**, +y yukarı, +z ileri (yüz +z'ye bakar), orta çizgi x≈0. Topoloji farklıysa frontend hata verir.
 - Doku PNG'si FLAME UV düzeninde, sıradan resim gibi (satır 0 = v=1); v çevirmeyi `write_glb` yapar.
 - Çalıştırma: `uvicorn app.main:app --host 0.0.0.0 --port 8000` (`backend/` içinden). Son aşamada `frontend/dist` FastAPI'den statik sunulur; test günü her şey tek makinede.
-- Uyarı metinleri **Türkçe ve teknik olmayan dilde** ("Yüz bulunamadı. Yüzünüz kadrajın ortasında olacak şekilde tekrar çekin." gibi).
+- Uyarı metinleri **Türkçe ve teknik olmayan dilde**, **fotoğrafı anlatır, fotoğraftaki kişiye "siz" diye hitap etmez** (yükleyen kişi fotoğraftaki kişi olmayabilir): "Fotoğraftaki başın biraz daha yana dönük olması gerekiyor (yaklaşık 45°).", "Yüzün bir kısmı kadrajın dışında kalmış. Fotoğraf biraz daha uzaktan çekilmeli." gibi. "Başınızı çevirin" / "Gözlüğünüzü çıkarın" değil.
 - Repo yapısı: `frontend/` (Vite + React + TS, Three.js), `tools/` (`flame_glb.py`, `export_template.py`), `docs/`, `assets/flame/`, `backend/`.
 
 ## 2. Adım — backend pipeline (sıradaki iş)
