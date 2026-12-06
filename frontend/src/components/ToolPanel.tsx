@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { Fragment, useMemo } from 'react'
 import { useStore } from '../store'
 import { TOOLS, deform, isZero, toolRange } from '../deform/tools'
 import { MEASURES, measure } from '../deform/measure'
@@ -60,49 +60,52 @@ export default function ToolPanel() {
       <FunPanel />
       <h2>Burun araçları</h2>
       <div className="tools">
-        {TOOLS.map((t) => {
+        {TOOLS.map((t, idx) => {
           const v = values[t.id]
           const { min, max } = toolRange(t, funMode, prep)
+          const firstExtra = t.level === 'ek' && TOOLS[idx - 1]?.level !== 'ek'
           return (
-            <div
-              key={t.id}
-              className={`tool ${active === t.id ? 'active' : ''}`}
-              onPointerDown={() => active !== t.id && selectTool(t.id)}
-            >
-              <div className="tool-head">
-                <span className="tool-label" title={t.hint}>{t.label}</span>
-                <span className={`tool-value ${v !== 0 ? 'changed' : ''}`}>{fmt(v, t.unit)}</span>
+            <Fragment key={t.id}>
+              {firstExtra && <h3 className="tools-group">Ek araçlar</h3>}
+              <div
+                className={`tool ${active === t.id ? 'active' : ''}`}
+                onPointerDown={() => active !== t.id && selectTool(t.id)}
+              >
+                <div className="tool-head">
+                  <span className="tool-label" title={t.hint}>{t.label}</span>
+                  <span className={`tool-value ${v !== 0 ? 'changed' : ''}`}>{fmt(v, t.unit)}</span>
+                </div>
+                <div className="tool-row">
+                  <button
+                    className="step-btn"
+                    aria-label={`${t.label}: azalt`}
+                    disabled={v <= min}
+                    onClick={() => { setValue(t.id, Math.max(min, v - t.step)); commit() }}
+                  >−</button>
+                  <input
+                    type="range"
+                    min={min}
+                    max={max}
+                    step={t.step}
+                    value={v}
+                    aria-label={t.label}
+                    onFocus={() => active !== t.id && selectTool(t.id)}
+                    onChange={(e) => setValue(t.id, Number(e.target.value))}
+                    onPointerUp={commit}
+                    onKeyUp={commit}
+                    onBlur={commit}
+                    onDoubleClick={() => { setValue(t.id, 0); commit() }}
+                  />
+                  <button
+                    className="step-btn"
+                    aria-label={`${t.label}: artır`}
+                    disabled={v >= max}
+                    onClick={() => { setValue(t.id, Math.min(max, v + t.step)); commit() }}
+                  >+</button>
+                </div>
+                <div className="tool-hint">{t.hint}</div>
               </div>
-              <div className="tool-row">
-                <button
-                  className="step-btn"
-                  aria-label={`${t.label}: azalt`}
-                  disabled={v <= min}
-                  onClick={() => { setValue(t.id, Math.max(min, v - t.step)); commit() }}
-                >−</button>
-                <input
-                  type="range"
-                  min={min}
-                  max={max}
-                  step={t.step}
-                  value={v}
-                  aria-label={t.label}
-                  onFocus={() => active !== t.id && selectTool(t.id)}
-                  onChange={(e) => setValue(t.id, Number(e.target.value))}
-                  onPointerUp={commit}
-                  onKeyUp={commit}
-                  onBlur={commit}
-                  onDoubleClick={() => { setValue(t.id, 0); commit() }}
-                />
-                <button
-                  className="step-btn"
-                  aria-label={`${t.label}: artır`}
-                  disabled={v >= max}
-                  onClick={() => { setValue(t.id, Math.min(max, v + t.step)); commit() }}
-                >+</button>
-              </div>
-              <div className="tool-hint">{t.hint}</div>
-            </div>
+            </Fragment>
           )
         })}
       </div>

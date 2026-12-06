@@ -125,6 +125,7 @@ button.danger { color: var(--danger); }
 .panel { width: 360px; flex: none; background: var(--card); border-left: 1px solid var(--line); padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
 .panel h2 { margin: 0; font-size: 1.05rem; }
 .tools { display: flex; flex-direction: column; gap: 8px; }
+.tools-group { margin: 6px 0 0; font-size: .9rem; color: var(--muted, #64748b); font-weight: 600; }
 .tool { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
 .tool.active { border-color: var(--accent); box-shadow: 0 0 0 2px #14a37f33; }
 .tool-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
